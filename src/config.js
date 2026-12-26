@@ -6,7 +6,7 @@ import { homedir } from 'os';
 import { getTailscaleDevices } from './tailscale.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const CONFIG_PATH = resolve(__dirname, '..', 'devices.yaml');
+const CONFIG_PATH = process.env.ANYD_CONFIG || resolve(__dirname, '..', 'devices.yaml');
 
 function loadYamlDevices() {
   if (!existsSync(CONFIG_PATH)) return { devices: [], defaults: {} };
@@ -23,6 +23,12 @@ function loadYamlDevices() {
   }));
 
   return { devices, defaults: config.defaults || {} };
+}
+
+// Settings for the web server (`web:` in devices.yaml).
+export function loadWebConfig() {
+  const web = existsSync(CONFIG_PATH) ? parse(readFileSync(CONFIG_PATH, 'utf8'))?.web || {} : {};
+  return { ...web, allowedUsers: web.allowedUsers || [], allowedOrigins: web.allowedOrigins || [] };
 }
 
 export function loadDevices() {

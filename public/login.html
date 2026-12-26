@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AnywhereDevice - Sign in</title>
+  <style>
+    body { background: #0a0a1a; color: #e4e4ef; font: 15px Menlo, Consolas, monospace; display: grid; place-items: center; min-height: 100vh; margin: 0; }
+    form { width: min(340px, 88vw); }
+    h1 { color: #06b6d4; font-size: 20px; }
+    label { display: block; margin-bottom: 8px; }
+    input, button { width: 100%; box-sizing: border-box; padding: 12px; font: inherit; font-size: 16px; border-radius: 6px; border: 1px solid #475569; background: #11112a; color: inherit; }
+    button { margin-top: 12px; background: #22d3ee; color: #0a0a1a; border: 0; cursor: pointer; }
+    p { color: #94a3b8; font-size: 13px; }
+    #error { color: #f87171; }
+  </style>
+</head>
+<body>
+  <form id="form">
+    <h1>AnywhereDevice</h1>
+    <label for="token">Access token</label>
+    <input id="token" type="password" autocomplete="current-password" required autofocus>
+    <button>Sign in</button>
+    <p id="error" role="alert"></p>
+    <p>The server prints the token when it starts.</p>
+  </form>
+  <script>
+    async function login(token) {
+      const error = document.getElementById('error');
+      error.textContent = '';
+      try {
+        const res = await fetch('/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) });
+        if (res.ok) location.replace('/');
+        else error.textContent = (await res.json()).error;
+      } catch { error.textContent = 'Could not reach the server.'; }
+    }
+    document.getElementById('form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      login(document.getElementById('token').value.trim());
+    });
+    // The start-up link carries the token after '#', which browsers never send to the server or its logs.
+    const fromLink = location.hash.slice(1);
+    if (fromLink) {
+      history.replaceState(null, '', '/login');
+      login(fromLink);
+    }
+  </script>
+</body>
+</html>

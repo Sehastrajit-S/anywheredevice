@@ -6,6 +6,15 @@ defaults:
   username: your-username
   privateKey: ~/.ssh/id_ed25519
 
+# Web server (npm run web). Everything here is optional.
+# web:
+#   host: 127.0.0.1          # address to listen on
+#   port: 8895
+#   allowedUsers:            # Tailscale logins that may open the page without the access token
+#     - you@example.com
+#   allowedOrigins:          # needed only behind your own reverse proxy / host name
+#     - https://terminal.example.com
+
 # Manual devices or overrides (name matching a Tailscale device overrides it)
 devices:
   # - name: my-server
