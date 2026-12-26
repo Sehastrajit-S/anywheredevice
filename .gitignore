@@ -1,4 +1,6 @@
 node_modules/
 devices.yaml
 .prefs.json
+.web-token
+.known_hosts.json*
 *.log

@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="mobile-web-app-capable" content="yes">
   <title>AnywhereDevice</title>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css" integrity="sha384-8Xk9wy/gzEDUKrXtrmCFa2bBuK3BpjpDuL/p0SeKQX19Khl/M+lHOgD/CyYf7efP" crossorigin="anonymous">
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body { height: 100%; background: #0a0a1a; overflow: hidden; touch-action: manipulation; }
@@ -91,9 +91,9 @@
     <button class="sk-wide" id="sk-exit">Exit</button>
   </div>
 
-  <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-web-links@0.11.0/lib/addon-web-links.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js" integrity="sha384-M169f14mRZOXm3hD/v2Ti0ThIT/RnAQagXA9nlE15yHAtrW19gdePJh/HaTzUOe/" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js" integrity="sha384-iF+jqbuti4XlB64clWgFWYEscb+UnSRv3VgVikGYZu+otNFnSHr7y7NcKfBnGizn" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-web-links@0.11.0/lib/addon-web-links.js" integrity="sha384-Zb/L38m4THfRbsxxv8gWAi8cQ6xcWQnv0BgR0qwbTDwtBDaPi6pkyfgfBIH6C8ZG" crossorigin="anonymous"></script>
   <script>
     const VERSION = '2.0.0';
     const isMobile = window.innerWidth < 768;
@@ -175,6 +175,7 @@
     let selectedIndex = 0;
     let mode = 'menu';
     let ws = null;
+    let notice = '';
 
     const touchBar = document.getElementById('touch-bar');
     const shellBar = document.getElementById('shell-bar');
@@ -222,6 +223,7 @@
     async function fetchDevices() {
       try {
         const res = await fetch('/api/devices');
+        if (res.status === 401) { location.replace('/login'); return; }
         const data = await res.json();
         if (data.error) { devices = []; devicesLoaded = true; return; }
         devices = data;
@@ -251,6 +253,8 @@
       term.write('\r\n');
       term.write(p + rgb(t.highlight, 'Devices') + '  ' + rgb(t.secondary, `${devices.length} online`) + '\r\n');
       term.write('\r\n');
+
+      if (notice) term.write(p + rgb(t.error, notice) + '\r\n\r\n');
 
       if (devices.length === 0 && devicesLoaded) {
         term.write(p + rgb(t.warn, 'No devices found.') + '\r\n');
@@ -321,6 +325,7 @@
     }
 
     function connectToDevice(device) {
+      notice = '';
       mode = 'shell';
       term.reset();
       term.options.cursorBlink = true;
@@ -349,6 +354,8 @@
         } else if (msg.type === 'disconnected') {
           returnToMenu();
         } else if (msg.type === 'error') {
+          // Printable characters only: the text can come from the remote side
+          notice = String(msg.data).replace(/[^\x20-\x7e]/g, ' ');
           returnToMenu();
         }
       };

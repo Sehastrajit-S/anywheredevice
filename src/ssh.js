@@ -1,5 +1,6 @@
 import { Client } from 'ssh2';
 import { readFileSync } from 'fs';
+import { checkHostKey } from './hostkeys.js';
 
 export function createConnection(device) {
   return new Promise((resolve, reject) => {
@@ -18,7 +19,12 @@ export function createConnection(device) {
     }
 
     conn.on('ready', () => resolve(conn));
-    conn.on('error', reject);
+    let hostKeyError = null;
+    config.hostVerifier = (key) => {
+      hostKeyError = checkHostKey(device.host, device.port || 22, key);
+      return !hostKeyError;
+    };
+    conn.on('error', (err) => reject(hostKeyError ? new Error(hostKeyError) : err));
     config.readyTimeout = 10000;
     conn.connect(config);
   });
@@ -37,16 +43,25 @@ export function execCommand(conn, command) {
   });
 }
 
-export function listDirectories(conn, path, os) {
+// Paths come from the browser, so they must never be read as shell code.
+export function listDirsCommand(path, os) {
+  if (typeof path !== 'string' || !path || path.includes('\0')) throw new Error('Invalid path');
   if (os === 'windows') {
-    const psCmd = `powershell -NoProfile -Command "Get-ChildItem -Path '${path}' -Directory | ForEach-Object { $_.FullName }"`;
-    return execCommand(conn, psCmd).then(({ stdout }) => {
-      return stdout.split(/\r?\n/).filter(Boolean).map(d => d.replace(/\\/g, '/'));
-    });
+    const encoded = Buffer.from(path, 'utf16le').toString('base64');
+    const script = "$ProgressPreference = 'SilentlyContinue'; " +
+      `$p = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${encoded}')); ` +
+      'Get-ChildItem -LiteralPath $p -Directory | ForEach-Object { $_.FullName }';
+    return `powershell -NoProfile -EncodedCommand ${Buffer.from(script, 'utf16le').toString('base64')}`;
   }
-  return execCommand(conn, `ls -1dp ${path}/*/ 2>/dev/null || echo ""`).then(({ stdout }) => {
-    return stdout.split('\n').filter(Boolean).map(d => d.replace(/\/$/, ''));
-  });
+  const home = path === '~' || path.startsWith('~/');
+  const quoted = `'${(home ? path.slice(1) : path).replace(/'/g, `'\\''`)}'`;
+  return `ls -1d -- ${home ? '"$HOME"' : ''}${quoted}/*/ 2>/dev/null || echo ""`;
+}
+
+export async function listDirectories(conn, path, os) {
+  const windows = os === 'windows';
+  const { stdout } = await execCommand(conn, listDirsCommand(path, os));
+  return stdout.split(/\r?\n/).filter(Boolean).map(d => windows ? d.replace(/\\/g, '/') : d.replace(/\/+$/, ''));
 }
 
 export function spawnInteractiveShell(conn, cwd, claudeCommand) {

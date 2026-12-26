@@ -105,8 +105,10 @@ First run launches a setup wizard that detects your SSH keys and asks for your d
 
 ```bash
 npm run web
-# Serves at http://localhost:8895
+# Prints a sign-in link: http://localhost:8895/login#<token>
 ```
+
+Open the printed link, or go to the page and paste the token. The browser stays signed in for 30 days.
 
 #### HTTPS with Tailscale (recommended)
 
@@ -114,7 +116,7 @@ npm run web
 tailscale serve --bg --https=8893 http://127.0.0.1:8895
 ```
 
-Then open `https://your-machine.tail-xxxxx.ts.net:8893/` from any device on your Tailscale network.
+Then open `https://your-machine.tail-xxxxx.ts.net:8893/` from any device on your Tailscale network and sign in with the token. To skip the token for your own Tailscale account, see [Security](#security).
 
 ---
 
@@ -144,6 +146,20 @@ devices:
 - **Manual devices** override Tailscale entries if the name or host matches
 - `os` should be `linux`, `windows`, or `macos`
 
+### Web server settings
+
+Optional `web:` section in `devices.yaml`. Restart the web server after changing it.
+
+```yaml
+web:
+  host: 127.0.0.1          # address to listen on (or HOST)
+  port: 8895               # (or PORT)
+  allowedUsers:            # Tailscale logins that don't need the token
+    - you@example.com
+  allowedOrigins:          # only for your own reverse proxy / host name
+    - https://terminal.example.com
+```
+
 ### Theme preference
 
 Saved to `.prefs.json` (CLI) or `localStorage` (web). Change anytime via `/themes`.
@@ -167,6 +183,20 @@ Saved to `.prefs.json` (CLI) or `localStorage` (web). Change anytime via `/theme
 
 1. **CLI mode**: `anyd` discovers Tailscale peers, you pick one, it SSHes directly
 2. **Web mode**: browser connects via WebSocket to the server, which SSHes to the target device
+
+---
+
+## Security
+
+The web UI gives a shell on your devices, so treat access to it like an SSH key.
+
+- **Sign-in is required.** A random token is created on first start and saved in `.web-token`. Set `ANYD_TOKEN` (20+ characters) to choose your own. To revoke all sessions, delete `.web-token` (or change `ANYD_TOKEN`) and restart.
+- **Local by default.** The server listens on `127.0.0.1`. Use `tailscale serve` or an HTTPS reverse proxy for remote access. Avoid setting `host: 0.0.0.0`: that is plain HTTP on every network you join.
+- **Tailscale sign-in (optional).** Accounts in `allowedUsers` get in without the token, checked with `tailscale whois`. Tagged devices always need the token. The server trusts the last `X-Forwarded-For` address from a proxy on the same machine, so use this only if your proxy sets that header itself (`tailscale serve` does; in nginx use `proxy_set_header X-Forwarded-For $remote_addr;`) and you trust the other local accounts on that machine.
+- **Other websites are refused.** Requests must come from the page's own address. `localhost`, IP addresses and `*.ts.net` names work as is; add any other host name to `allowedOrigins`.
+- **SSH host keys are remembered** in `.known_hosts.json` on first connection, for both the CLI and web. If a key changes, the connection is refused. After reinstalling a device, remove its line from that file. The first connection is trusted, so make it on a network you trust.
+
+Run the tests with `npm test`.
 
 ---
 
