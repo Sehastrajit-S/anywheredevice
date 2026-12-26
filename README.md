@@ -2,7 +2,7 @@
 
 **Code on any device, from anywhere.**
 
-SSH into any [Tailscale](https://tailscale.com)-connected device from a single terminal interface. Auto-discovers your network, connects via SSH, and drops you into a shell — ready to run [Claude Code](https://claude.ai/code) or anything else.
+SSH into any [Tailscale](https://tailscale.com)-connected device from a single terminal interface. Auto-discovers your network, connects via SSH, and drops you into a shell - ready to run [Claude Code](https://claude.ai/code) or anything else.
 
 Works as a **CLI** (`anyd`) on your machine and as a **web terminal** you can open from any browser, including mobile.
 
@@ -45,7 +45,7 @@ Devices  3 online
 
 ### Themes
 
-6 built-in color themes — switch anytime with `/themes`:
+6 built-in color themes - switch anytime with `/themes`:
 
 | Cyber Neon | Hacker | Sunset |
 |:---:|:---:|:---:|
@@ -63,13 +63,13 @@ Open the web version from any browser. On mobile, a touch toolbar provides navig
 
 ## Features
 
-- **Auto-discovery** — finds all online Tailscale devices automatically
-- **Manual devices** — add any SSH-reachable host in `devices.yaml`
-- **CLI + Web** — use `anyd` in your terminal or the web UI from any browser
-- **Mobile-friendly** — touch toolbar, compact layout, responsive design
-- **6 themes** — Cyber Neon, Hacker, Sunset, Purple Rain, Ocean, Mono
-- **First-run setup** — interactive wizard detects your SSH keys and configures defaults
-- **Full PTY** — proper terminal with resize, colors, and interactive programs
+- **Auto-discovery** - finds all online Tailscale devices automatically
+- **Manual devices** - add any SSH-reachable host in `devices.yaml`
+- **CLI + Web** - use `anyd` in your terminal or the web UI from any browser
+- **Mobile-friendly** - touch toolbar, compact layout, responsive design
+- **6 themes** - Cyber Neon, Hacker, Sunset, Purple Rain, Ocean, Mono
+- **First-run setup** - interactive wizard detects your SSH keys and configures defaults
+- **Full PTY** - proper terminal with resize, colors, and interactive programs
 
 ---
 
