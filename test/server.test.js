@@ -20,6 +20,13 @@ function startSsh(hostKey, port = 0) {
       client.on('ready', () => client.on('session', (accept) => {
         const session = accept();
         session.on('pty', (ok) => ok());
+        session.on('exec', (ok, _reject, info) => {
+          const stream = ok();
+          const sessions = [{ id: '11111111-1111-4111-8111-111111111111', cwd: '/w', title: 't', modified: 0, running: false, recent: true }];
+          stream.write(info.command.startsWith('python3 -c') ? JSON.stringify(sessions) + '\n' : '');
+          stream.exit(0);
+          stream.end();
+        });
         session.on('shell', (ok) => {
           const stream = ok();
           stream.write('welcome\n');
@@ -41,7 +48,7 @@ function openSocket(base, headers) {
 }
 
 // Resolves with all output once `until` appears, or with the error text.
-function shell(ws, input, until) {
+function shell(ws, input, until, extra = {}) {
   return new Promise((resolve) => {
     let out = '';
     ws.on('message', (raw) => {
@@ -53,7 +60,7 @@ function shell(ws, input, until) {
         if (out.includes(until)) resolve(out);
       }
     });
-    ws.send(JSON.stringify({ type: 'shell', device: 'box' }));
+    ws.send(JSON.stringify({ type: 'shell', device: 'box', ...extra }));
   });
 }
 
@@ -110,6 +117,24 @@ test('web server end to end', { timeout: 30_000 }, async (t) => {
   ws.send('{"type":"input"}');
   assert.match(await shell(ws, 'ping-123', 'ping-123'), /welcome/);
   ws.close();
+
+  // Claude sessions: listed over SSH, reopened by typing the resume line into the shell.
+  const post = (body) => fetch(`${base}/api/claude-sessions`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie, Origin: base }, body: JSON.stringify(body),
+  });
+  const listed = await (await post({ deviceName: 'box' })).json();
+  assert.equal(listed.sessions[0].id, '11111111-1111-4111-8111-111111111111');
+  assert.equal(listed.sessions[0].active, true);
+  assert.equal((await post({ deviceName: 'nope' })).status, 404);
+  assert.equal((await fetch(`${base}/api/claude-sessions`, { method: 'POST', headers: { Origin: base } })).status, 401);
+
+  const resumeWs = await openSocket(base, { Cookie, Origin: base });
+  const id = '11111111-1111-4111-8111-111111111111';
+  assert.match(await shell(resumeWs, '', `--resume ${id}`, { resume: { id, cwd: '/w' } }), /cd -- '\/w' && claude --resume 1111/);
+  resumeWs.close();
+  const badWs = await openSocket(base, { Cookie, Origin: base });
+  assert.match(await shell(badWs, '', 'never', { resume: { id: 'x;id', cwd: '/w' } }), /^error: Invalid session id/);
+  badWs.close();
 
   // Same address, different host key: must be refused.
   sshd.close();

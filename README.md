@@ -70,6 +70,7 @@ Open the web version from any browser. On mobile, a touch toolbar provides navig
 - **6 themes** - Cyber Neon, Hacker, Sunset, Purple Rain, Ocean, Mono
 - **First-run setup** - interactive wizard detects your SSH keys and configures defaults
 - **Full PTY** - proper terminal with resize, colors, and interactive programs
+- **Resume Claude Code chats** - `/claude` lists the conversations saved on a device (including the ones the Claude desktop app runs there over SSH) and reopens one with `claude --resume`, e.g. from your phone
 
 ---
 
@@ -183,6 +184,12 @@ Saved to `.prefs.json` (CLI) or `localStorage` (web). Change anytime via `/theme
 
 1. **CLI mode**: `anyd` discovers Tailscale peers, you pick one, it SSHes directly
 2. **Web mode**: browser connects via WebSocket to the server, which SSHes to the target device
+
+### Continue a Claude chat on another device
+
+Claude Code saves every conversation on the machine where it ran (`~/.claude/projects/`). That includes the sessions the Claude desktop app runs on a server over SSH, so they are on the server, not in the Claude mobile app.
+
+In the web UI choose **/claude**: it lists the chats on that device, newest first (title, folder, age; `●` marks one that is open right now). Tap a chat, then **Continue this chat** (`claude --resume <id>` in its folder) or **Continue a copy** (`--fork-session`, a new chat with the same history: use it while the chat is still open in the desktop app, because two windows writing to one chat mix up its history). Headless `claude -p` runs are hidden unless you choose *Show headless runs*. Listing needs `python3` on the device (Linux or macOS).
 
 ---
 

@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, existsSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { clientIp, createAuth, loadToken } from '../src/auth.js';
 import { checkHostKey } from '../src/hostkeys.js';
 import { listDirsCommand } from '../src/ssh.js';
+import { listSessionsCommand, resumeCommand } from '../src/claude-sessions.js';
 
 const TOKEN = 'a'.repeat(32);
 const tmp = () => mkdtempSync(join(tmpdir(), 'anyd-'));
@@ -85,4 +86,52 @@ test('Windows listing passes the path only as encoded data', () => {
   const cmd = listDirsCommand(`C:/x'; Remove-Item y; "`, 'windows');
   assert.match(cmd, /^powershell -NoProfile -EncodedCommand [A-Za-z0-9+/=]+$/);
   assert.doesNotMatch(Buffer.from(cmd.split(' ').pop(), 'base64').toString('utf16le'), /Remove-Item/);
+});
+
+test('Claude sessions are listed newest first, with titles, skipping headless runs', { skip: process.platform === 'win32' }, () => {
+  const home = tmp();
+  const proj = join(home, '.claude', 'projects', '-work-app');
+  mkdirSync(proj, { recursive: true });
+  const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333'];
+  const rec = (o) => JSON.stringify(o) + '\n';
+  writeFileSync(join(proj, `${ids[0]}.jsonl`),
+    rec({ type: 'user', cwd: "/work/it's app", entrypoint: 'claude-desktop', message: { role: 'user', content: 'fix\nthe build' } }) +
+    'not json\n' + rec({ type: 'custom-title', customTitle: 'Build fix' }) + rec({ type: 'last-prompt', lastPrompt: 'and the tests' }));
+  writeFileSync(join(proj, `${ids[1]}.jsonl`),
+    rec({ type: 'user', cwd: '/work/app', entrypoint: 'cli', message: { role: 'user', content: [{ type: 'text', text: 'hello there' }] } }));
+  writeFileSync(join(proj, `${ids[2]}.jsonl`),
+    rec({ type: 'user', cwd: '/work/app', entrypoint: 'sdk-cli', message: { role: 'user', content: 'headless' } }));
+  writeFileSync(join(proj, 'not-a-session.jsonl'), rec({ cwd: '/x' }));
+  const old = Date.now() / 1000 - 3600;
+  utimesSync(join(proj, `${ids[1]}.jsonl`), old, old);
+  const run = (...a) => JSON.parse(execFileSync('sh', ['-c', listSessionsCommand(...a)], { env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: '' }, encoding: 'utf8' }));
+
+  const list = run(10, false);
+  assert.deepEqual(list.map(s => s.id), [ids[0], ids[1]]);
+  assert.equal(list[0].title, 'Build fix');
+  assert.equal(list[0].lastPrompt, 'and the tests');
+  assert.equal(list[0].cwd, "/work/it's app");
+  assert.equal(list[0].recent, true);
+  assert.equal(list[1].title, 'hello there');
+  assert.equal(list[1].recent, false);
+  assert.equal(run(10, true).length, 3);
+  assert.equal(run(1, true).length, 1);
+  assert.match(listSessionsCommand('1; rm -rf /'), / 1 0$/);
+});
+
+test('resume command quotes the folder and accepts only a session UUID', { skip: process.platform === 'win32' }, () => {
+  const id = '11111111-1111-4111-8111-111111111111';
+  assert.equal(resumeCommand({ id, cwd: '/home/me/work' }), `cd -- '/home/me/work' && claude --resume ${id}`);
+  assert.match(resumeCommand({ id, cwd: '/w', fork: true }), /--fork-session$/);
+  for (const bad of ['x; rm -rf ~', `${id}; touch pwned`, '', null, 42]) assert.throws(() => resumeCommand({ id: bad, cwd: '/w' }));
+  for (const bad of ['relative', '/a\nb', null]) assert.throws(() => resumeCommand({ id, cwd: bad }));
+
+  const dir = tmp();
+  for (const evil of ["$(touch pwned)", "'; touch pwned; '", '`touch pwned`']) {
+    const cwd = join(dir, evil);
+    mkdirSync(cwd);
+    const cmd = resumeCommand({ id, cwd }).replace(/ && claude .*/, ' && pwd');
+    assert.equal(execFileSync('sh', ['-c', cmd], { cwd: dir, encoding: 'utf8' }).trim(), cwd);
+  }
+  assert.equal(existsSync(join(dir, 'pwned')), false);
 });

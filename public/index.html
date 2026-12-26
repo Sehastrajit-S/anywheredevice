@@ -162,10 +162,35 @@
     term.open(document.getElementById('terminal-container'));
     fitAddon.fit();
 
-    function handleResize() {
-      fitAddon.fit();
+    // Every list screen is drawn with line(): it counts rows so a tap on the terminal can be mapped to the item
+    // drawn on that row (rowItems[row] = item index).
+    let rowItems = [];
+    let rowCount = 0;
+    function startScreen() {
+      const t = THEMES[currentTheme];
+      // Cleared through the write queue (term.reset() is immediate, so writes still queued from the previous
+      // screen would land on the new one): reset attributes, clear screen and scrollback, cursor home.
+      term.write('\x1b[0m\x1b[H\x1b[2J\x1b[3J');
+      term.options.theme = { background: t.bg, foreground: '#e4e4ef', cursor: 'transparent', selectionBackground: `${t.accent}44` };
+      rowItems = [];
+      rowCount = 0;
+    }
+    function line(text = '', item) {
+      term.write(text + '\r\n');
+      if (item !== undefined) rowItems[rowCount] = item;
+      rowCount++;
+    }
+
+    function rerender() {
       if (mode === 'menu') renderMenu();
       else if (mode === 'themes') renderThemes();
+      else if (mode === 'sessions') renderSessions();
+      else if (mode === 'session') renderSession();
+    }
+
+    function handleResize() {
+      fitAddon.fit();
+      rerender();
     }
     window.addEventListener('resize', handleResize);
     screen.orientation?.addEventListener?.('change', () => setTimeout(handleResize, 200));
@@ -177,6 +202,14 @@
     let ws = null;
     let notice = '';
 
+    // Claude sessions screen
+    let sessDevice = null;        // device whose ~/.claude is listed
+    let sessions = [];
+    let sessLoading = false;
+    let sessError = '';
+    let sessShowAll = false;      // also list headless `claude -p` runs
+    let sessPicked = null;        // session on the confirm screen
+
     const touchBar = document.getElementById('touch-bar');
     const shellBar = document.getElementById('shell-bar');
     const tbBack = document.getElementById('tb-back');
@@ -185,13 +218,13 @@
 
     function updateBars() {
       const mobile = window.innerWidth < 768;
-      const showMenu = mobile && (mode === 'menu' || mode === 'themes');
+      const showMenu = mobile && mode !== 'shell';
       const showShell = mobile && mode === 'shell';
       touchBar.classList.toggle('active', showMenu);
       shellBar.classList.toggle('active', showShell);
       container.classList.toggle('has-bar', showMenu);
       container.classList.toggle('has-shell-bar', showShell);
-      tbBack.style.display = mode === 'themes' ? '' : 'none';
+      tbBack.style.display = mode === 'themes' || mode === 'sessions' || mode === 'session' ? '' : 'none';
       updateBarColors();
       setTimeout(() => fitAddon.fit(), 20);
     }
@@ -231,35 +264,55 @@
       devicesLoaded = true;
     }
 
+    // Text that came from the device: printable characters only, cut to fit.
+    function clean(text, max) {
+      const s = String(text ?? '').replace(/[\x00-\x1f\x7f-\x9f]/g, ' ');
+      return s.length > max ? s.slice(0, Math.max(1, max - 1)) + '…' : s;
+    }
+    function wrap(text, width) {
+      const lines = [];
+      let cur = '';
+      for (const word of clean(text, 2000).split(' ')) {
+        if (cur && (cur + ' ' + word).length > width) { lines.push(cur); cur = '  ' + word; }
+        else cur = cur ? cur + ' ' + word : word;
+      }
+      if (cur) lines.push(cur);
+      return lines.map(l => clean(l, width));
+    }
+    function shortDir(dir) { return String(dir).replace(/^\/(home|Users)\/[^/]+/, '~'); }
+    function ago(ms) {
+      const s = Math.max(0, (Date.now() - ms) / 1000);
+      if (s < 60) return 'just now';
+      if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+      if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+      return `${Math.floor(s / 86400)}d ago`;
+    }
+    const sessionDevices = () => devices.filter(d => d.os !== 'windows');
+
+    // Menu rows: devices, then /claude, /themes, /quit.
     function renderMenu() {
       const t = THEMES[currentTheme];
       const p = pad();
       const compact = isCompact();
-      term.reset();
-      term.options.theme = { background: t.bg, foreground: '#e4e4ef', cursor: 'transparent', selectionBackground: `${t.accent}44` };
-      term.write('\r\n');
-      for (const line of getLogo()) {
-        term.write(p + rgb(t.logo, line) + '\r\n');
-      }
-      term.write('\r\n');
-      if (compact) {
-        term.write(p + rgb(t.primary, 'Code anywhere') + ' ' + rgb(t.dim, `v${VERSION}`) + '\r\n');
-      } else {
-        term.write(p + rgb(t.primary, 'Code on any device, from anywhere') + '       ' + rgb(t.dim, `v${VERSION}`) + '\r\n');
-      }
-      term.write('\r\n');
+      startScreen();
+      line();
+      for (const l of getLogo()) line(p + rgb(t.logo, l));
+      line();
+      if (compact) line(p + rgb(t.primary, 'Code anywhere') + ' ' + rgb(t.dim, `v${VERSION}`));
+      else line(p + rgb(t.primary, 'Code on any device, from anywhere') + '       ' + rgb(t.dim, `v${VERSION}`));
+      line();
       const sepLen = compact ? Math.min(term.cols - 2, 36) : 50;
-      term.write(p + rgb(t.dim, '─'.repeat(sepLen)) + '\r\n');
-      term.write('\r\n');
-      term.write(p + rgb(t.highlight, 'Devices') + '  ' + rgb(t.secondary, `${devices.length} online`) + '\r\n');
-      term.write('\r\n');
+      line(p + rgb(t.dim, '─'.repeat(sepLen)));
+      line();
+      line(p + rgb(t.highlight, 'Devices') + '  ' + rgb(t.secondary, `${devices.length} online`));
+      line();
 
-      if (notice) term.write(p + rgb(t.error, notice) + '\r\n\r\n');
+      if (notice) { line(p + rgb(t.error, notice)); line(); }
 
       if (devices.length === 0 && devicesLoaded) {
-        term.write(p + rgb(t.warn, 'No devices found.') + '\r\n');
-        term.write(p + rgb(t.dim, 'Run ') + rgb(t.accent, 'anyd') + rgb(t.dim, ' to set up') + '\r\n');
-        term.write('\r\n');
+        line(p + rgb(t.warn, 'No devices found.'));
+        line(p + rgb(t.dim, 'Run ') + rgb(t.accent, 'anyd') + rgb(t.dim, ' to set up'));
+        line();
       }
 
       devices.forEach((d, i) => {
@@ -267,25 +320,24 @@
         const tag = d.isSelf ? rgb(t.accent, '[L]') : d.source === 'tailscale' ? rgb(t.primary, '[TS]') : rgb(t.secondary, '[M]');
         const name = i === selectedIndex ? bold(rgb(t.highlight, d.name)) : rgb('#e4e4ef', d.name);
         if (compact) {
-          term.write(` ${arrow}${tag} ${name} ${rgb(t.dim, d.os)}\r\n`);
+          line(` ${arrow}${tag} ${name} ${rgb(t.dim, d.os)}`, i);
         } else {
           const host = rgb(t.secondary, `${d.username}@${d.host}`);
-          term.write(` ${arrow}${tag} ${name}  ${host}  ${rgb(t.dim, d.os)}\r\n`);
+          line(` ${arrow}${tag} ${name}  ${host}  ${rgb(t.dim, d.os)}`, i);
         }
       });
 
-      term.write('\r\n');
-      term.write(p + rgb(t.dim, '─'.repeat(sepLen)) + '\r\n');
+      line();
+      line(p + rgb(t.dim, '─'.repeat(sepLen)));
 
-      const ta = selectedIndex === devices.length ? rgb(t.selector, '❯ ') : '  ';
-      const qa = selectedIndex === devices.length + 1 ? rgb(t.selector, '❯ ') : '  ';
-      term.write(` ${ta}${rgb(t.secondary, '/themes')}  ${rgb(t.dim, 'Color theme')}\r\n`);
-      term.write(` ${qa}${rgb(t.secondary, '/quit')}    ${rgb(t.dim, 'Close')}\r\n`);
-      term.write('\r\n');
+      const n = devices.length;
+      const arrow = (i) => selectedIndex === i ? rgb(t.selector, '❯ ') : '  ';
+      line(` ${arrow(n)}${rgb(t.secondary, '/claude')}  ${rgb(t.dim, compact ? 'Resume a chat' : 'Resume a Claude Code chat')}`, n);
+      line(` ${arrow(n + 1)}${rgb(t.secondary, '/themes')}  ${rgb(t.dim, 'Color theme')}`, n + 1);
+      line(` ${arrow(n + 2)}${rgb(t.secondary, '/quit')}    ${rgb(t.dim, 'Close')}`, n + 2);
+      line();
 
-      if (!isMobile) {
-        term.write(p + rgb(t.dim, '↑↓ navigate  ⏎ select') + '\r\n');
-      }
+      if (!isMobile) line(p + rgb(t.dim, '↑↓ navigate  ⏎ select'));
 
       updateBars();
     }
@@ -293,38 +345,163 @@
     function renderThemes() {
       const t = THEMES[currentTheme];
       const p = pad();
-      const compact = isCompact();
-      term.reset();
-      term.options.theme = { background: t.bg, foreground: '#e4e4ef', cursor: 'transparent', selectionBackground: `${t.accent}44` };
-      term.write('\r\n');
-      for (const line of getLogo()) {
-        term.write(p + rgb(t.logo, line) + '\r\n');
-      }
-      term.write('\r\n');
-      term.write(p + rgb(t.highlight, 'Themes') + '\r\n');
-      term.write('\r\n');
+      startScreen();
+      line();
+      for (const l of getLogo()) line(p + rgb(t.logo, l));
+      line();
+      line(p + rgb(t.highlight, 'Themes'));
+      line();
 
       const themeKeys = Object.keys(THEMES);
       themeKeys.forEach((key, i) => {
         const theme = THEMES[key];
         const arrow = i === selectedIndex ? rgb(t.selector, '❯ ') : '  ';
         const cur = key === currentTheme ? rgb(t.accent, ' ◄') : '';
-        term.write(` ${arrow}${rgb(theme.logo, '█▓░')} ${rgb(theme.primary, theme.name)}${cur}\r\n`);
+        line(` ${arrow}${rgb(theme.logo, '█▓░')} ${rgb(theme.primary, theme.name)}${cur}`, i);
       });
 
-      term.write('\r\n');
+      line();
       const ba = selectedIndex === themeKeys.length ? rgb(t.selector, '❯ ') : '  ';
-      term.write(` ${ba}${rgb(t.secondary, '← Back')}\r\n`);
-      term.write('\r\n');
+      line(` ${ba}${rgb(t.secondary, '← Back')}`, themeKeys.length);
+      line();
 
-      if (!isMobile) {
-        term.write(p + rgb(t.dim, '↑↓ navigate  ⏎ select  esc back') + '\r\n');
-      }
+      if (!isMobile) line(p + rgb(t.dim, '↑↓ navigate  ⏎ select  esc back'));
 
       updateBars();
     }
 
-    function connectToDevice(device) {
+    // Rows after the sessions: Refresh, show/hide headless runs, switch device (if more than one), Back.
+    function sessionExtras() {
+      const extras = ['refresh', 'all'];
+      if (sessionDevices().length > 1) extras.push('device');
+      extras.push('back');
+      return extras;
+    }
+
+    async function openSessions(device) {
+      sessDevice = device || sessDevice || sessionDevices().find(d => d.isSelf) || sessionDevices()[0] || null;
+      mode = 'sessions';
+      selectedIndex = 0;
+      sessions = [];
+      sessError = sessDevice ? '' : 'No Linux or macOS device to list sessions from.';
+      sessLoading = Boolean(sessDevice);
+      renderSessions();
+      if (!sessDevice) return;
+      const asked = sessDevice;
+      try {
+        const res = await fetch('/api/claude-sessions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ deviceName: asked.name, limit: 50, includeAll: sessShowAll }),
+        });
+        if (res.status === 401) { location.replace('/login'); return; }
+        const data = await res.json();
+        if (asked !== sessDevice || mode !== 'sessions') return;   // user moved on meanwhile
+        if (data.error) sessError = data.error;
+        else sessions = data.sessions || [];
+      } catch (err) {
+        if (asked === sessDevice) sessError = err.message;
+      }
+      sessLoading = false;
+      if (mode === 'sessions') renderSessions();
+    }
+
+    function renderSessions() {
+      const t = THEMES[currentTheme];
+      const p = pad();
+      const w = term.cols - 6;
+      startScreen();
+      line();
+      line(p + rgb(t.highlight, 'Claude sessions') + (sessDevice ? rgb(t.dim, ' on ') + rgb(t.primary, sessDevice.name) : ''));
+      line(p + rgb(t.dim, clean('Chats from the desktop app (SSH) and the CLI. Pick one to continue it here.', term.cols - 2)));
+      line();
+
+      if (sessLoading) line(p + rgb(t.dim, 'Loading...'));
+      else if (sessError) line(p + rgb(t.error, clean(sessError, term.cols - 2)));
+      else if (!sessions.length) line(p + rgb(t.warn, 'No Claude sessions found.'));
+
+      // Each session takes two rows; show only the slice around the selection that fits on screen.
+      const extras = sessionExtras();
+      const footer = extras.length + (isMobile ? 2 : 3);
+      const fit = Math.max(1, Math.floor((term.rows - rowCount - footer - 2) / 2));
+      const top = Math.min(Math.max(0, selectedIndex - Math.floor(fit / 2)), Math.max(0, sessions.length - fit));
+      const shown = sessions.slice(top, top + fit);
+
+      if (top > 0) line(p + rgb(t.dim, `↑ ${top} more`));
+      shown.forEach((s, k) => {
+        const i = top + k;
+        const sel = i === selectedIndex;
+        const arrow = sel ? rgb(t.selector, '❯ ') : '  ';
+        const badge = s.active ? '● ' : '';
+        const title = clean(s.title, w - badge.length);
+        line(` ${arrow}${s.active ? rgb(t.warn, badge) : ''}${sel ? bold(rgb(t.highlight, title)) : rgb('#e4e4ef', title)}`, i);
+        const where = s.entrypoint === 'claude-desktop' ? 'desktop' : s.entrypoint === 'sdk-cli' ? 'headless' : 'cli';
+        const meta = `${ago(s.modified)} · ${where} · ${shortDir(s.cwd)}`;
+        line('    ' + rgb(t.dim, clean(meta, w)), i);
+      });
+      const below = sessions.length - top - shown.length;
+      if (below > 0) line(p + rgb(t.dim, `↓ ${below} more`));
+
+      line();
+      const n = sessions.length;
+      extras.forEach((x, k) => {
+        const i = n + k;
+        const arrow = selectedIndex === i ? rgb(t.selector, '❯ ') : '  ';
+        const label = {
+          refresh: rgb(t.secondary, 'Refresh'),
+          all: rgb(t.secondary, sessShowAll ? 'Hide headless runs' : 'Show headless runs') + rgb(t.dim, '  (claude -p)'),
+          device: rgb(t.secondary, 'Switch device') + rgb(t.dim, `  (${sessionDevices().length})`),
+          back: rgb(t.secondary, '← Back'),
+        }[x];
+        line(` ${arrow}${label}`, i);
+      });
+      line();
+      if (!isMobile) line(p + rgb(t.dim, '↑↓ navigate  ⏎ select  esc back   ● = open right now'));
+      else line(p + rgb(t.dim, '● = open right now · tap to pick'));
+      updateBars();
+    }
+
+    // Confirm screen for one session: continue it, or continue a copy (fork) when it is still open elsewhere.
+    function sessionActions() {
+      return sessPicked?.active ? ['fork', 'resume', 'back'] : ['resume', 'fork', 'back'];
+    }
+
+    function renderSession() {
+      const t = THEMES[currentTheme];
+      const p = pad();
+      const s = sessPicked;
+      const w = term.cols - 4;
+      startScreen();
+      line();
+      line(p + bold(rgb(t.highlight, clean(s.title, w))));
+      line(p + rgb(t.dim, clean(`${shortDir(s.cwd)} · ${ago(s.modified)} · ${sessDevice.name}`, w)));
+      if (s.lastPrompt && s.lastPrompt !== s.title) {
+        line();
+        line(p + rgb(t.dim, 'Last message: ') + rgb('#e4e4ef', clean(s.lastPrompt, Math.max(10, w - 14))));
+      }
+      line();
+      if (s.active) {
+        const why = s.running ? 'This chat is open right now (desktop app or another terminal).'
+          : 'This chat changed in the last 2 minutes, so it may still be open elsewhere.';
+        wrap(`● ${why} Two windows writing to one chat mix up its history: continue a copy, or close it there first.`, w)
+          .forEach(l => line(p + rgb(t.warn, l)));
+        line();
+      }
+      sessionActions().forEach((a, i) => {
+        const arrow = selectedIndex === i ? rgb(t.selector, '❯ ') : '  ';
+        const label = {
+          resume: rgb(t.secondary, 'Continue this chat') + rgb(t.dim, '  claude --resume'),
+          fork: rgb(t.secondary, 'Continue a copy') + rgb(t.dim, '  --fork-session'),
+          back: rgb(t.secondary, '← Back'),
+        }[a];
+        line(` ${arrow}${label}`, i);
+      });
+      line();
+      if (!isMobile) line(p + rgb(t.dim, '↑↓ navigate  ⏎ select  esc back'));
+      updateBars();
+    }
+
+    function connectToDevice(device, resume) {
       notice = '';
       mode = 'shell';
       term.reset();
@@ -344,6 +521,7 @@
           device: device.name,
           rows: term.rows,
           cols: term.cols,
+          ...(resume ? { resume } : {}),
         }));
       };
 
@@ -377,36 +555,45 @@
     }
 
     function goBack() {
+      if (mode === 'session') {
+        mode = 'sessions';
+        selectedIndex = Math.max(0, sessions.indexOf(sessPicked));
+        renderSessions();
+        return;
+      }
       mode = 'menu';
       selectedIndex = 0;
       renderMenu();
     }
 
+    function itemCount() {
+      if (mode === 'menu') return devices.length + 3;
+      if (mode === 'themes') return Object.keys(THEMES).length + 1;
+      if (mode === 'sessions') return sessions.length + sessionExtras().length;
+      if (mode === 'session') return sessionActions().length;
+      return 0;
+    }
+
     function navUp() {
-      if (mode === 'menu') {
-        selectedIndex = Math.max(0, selectedIndex - 1);
-        renderMenu();
-      } else if (mode === 'themes') {
-        selectedIndex = Math.max(0, selectedIndex - 1);
-        renderThemes();
-      }
+      if (mode === 'shell') return;
+      selectedIndex = Math.max(0, selectedIndex - 1);
+      rerender();
     }
 
     function navDown() {
-      if (mode === 'menu') {
-        selectedIndex = Math.min(devices.length + 1, selectedIndex + 1);
-        renderMenu();
-      } else if (mode === 'themes') {
-        selectedIndex = Math.min(Object.keys(THEMES).length, selectedIndex + 1);
-        renderThemes();
-      }
+      if (mode === 'shell') return;
+      selectedIndex = Math.min(itemCount() - 1, selectedIndex + 1);
+      rerender();
     }
 
     function navSelect() {
       if (mode === 'menu') {
-        if (selectedIndex < devices.length) {
+        const n = devices.length;
+        if (selectedIndex < n) {
           connectToDevice(devices[selectedIndex]);
-        } else if (selectedIndex === devices.length) {
+        } else if (selectedIndex === n) {
+          openSessions();
+        } else if (selectedIndex === n + 1) {
           mode = 'themes';
           selectedIndex = 0;
           renderThemes();
@@ -424,8 +611,40 @@
         } else {
           goBack();
         }
+      } else if (mode === 'sessions') {
+        if (selectedIndex < sessions.length) {
+          sessPicked = sessions[selectedIndex];
+          mode = 'session';
+          selectedIndex = 0;
+          renderSession();
+          return;
+        }
+        const x = sessionExtras()[selectedIndex - sessions.length];
+        if (x === 'refresh') openSessions();
+        else if (x === 'all') { sessShowAll = !sessShowAll; openSessions(); }
+        else if (x === 'device') {
+          const list = sessionDevices();
+          openSessions(list[(list.indexOf(sessDevice) + 1) % list.length]);
+        } else goBack();
+      } else if (mode === 'session') {
+        const a = sessionActions()[selectedIndex];
+        if (a === 'back') return goBack();
+        connectToDevice(sessDevice, { id: sessPicked.id, cwd: sessPicked.cwd, fork: a === 'fork' });
       }
     }
+
+    // Tap (or click) a row to select it; tap the selected row again to open it.
+    container.addEventListener('click', (e) => {
+      if (mode === 'shell') return;
+      const screenEl = container.querySelector('.xterm-screen');
+      if (!screenEl) return;
+      const box = screenEl.getBoundingClientRect();
+      const row = Math.floor((e.clientY - box.top) / (box.height / term.rows)) + term.buffer.active.viewportY;
+      const item = rowItems[row];
+      if (item === undefined) return;
+      if (item === selectedIndex) navSelect();
+      else { selectedIndex = item; rerender(); }
+    });
 
     // Touch bar handlers
     document.getElementById('tb-up').addEventListener('click', navUp);
@@ -466,7 +685,7 @@
       if (data === '\x1b[A') navUp();
       else if (data === '\x1b[B') navDown();
       else if (data === '\r') navSelect();
-      else if ((data === '\x1b' || data === 'q') && mode === 'themes') goBack();
+      else if ((data === '\x1b' || data === 'q') && mode !== 'menu') goBack();
     });
 
     if ('visualViewport' in window) {

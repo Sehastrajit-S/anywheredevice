@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import { dirname, resolve } from 'path';
 import { loadDevices, loadWebConfig } from './config.js';
 import { createConnection, execCommand, listDirectories } from './ssh.js';
+import { listClaudeSessions, resumeCommand } from './claude-sessions.js';
 import { COOKIE_NAME, createAuth, loadToken, tokenMatches } from './auth.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -124,6 +125,25 @@ app.post('/api/check-claude', async (req, res) => {
   }
 });
 
+// Claude Code conversations saved on a device, newest first (includes the desktop app's SSH sessions).
+app.post('/api/claude-sessions', async (req, res) => {
+  const { deviceName, limit, includeAll } = req.body || {};
+  let conn;
+  try {
+    const device = findDevice(deviceName);
+    if (!device) return res.status(404).json({ error: 'Device not found' });
+    if (device.os === 'windows') return res.status(400).json({ error: 'Claude sessions are listed on Linux and macOS devices only' });
+
+    conn = await createConnection(device);
+    const sessions = await listClaudeSessions(conn, { limit, includeAll: includeAll === true });
+    conn.end();
+    res.json({ sessions });
+  } catch (err) {
+    conn?.end();
+    res.status(500).json({ error: err.message });
+  }
+});
+
 function refuseUpgrade(socket, status) {
   socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
 }
@@ -150,6 +170,10 @@ wss.on('connection', (ws) => {
   async function openShell(msg) {
     const device = findDevice(msg.device);
     if (!device) throw new Error('Device not found');
+    // Reopen a Claude Code conversation: typed into the login shell so PATH and the user's profile apply,
+    // and the shell stays open after Claude exits.
+    const resume = msg.resume ? resumeCommand(msg.resume) : null;
+    if (resume && device.os === 'windows') throw new Error('Resuming Claude sessions needs a Linux or macOS device');
 
     sshConn = await createConnection(device);
     if (ws.readyState !== ws.OPEN) return sshConn.end();   // browser left while connecting
@@ -159,6 +183,7 @@ wss.on('connection', (ws) => {
       if (err) return send({ type: 'error', data: err.message });
       stream = s;
       send({ type: 'connected' });
+      if (resume) stream.write(`${resume}\r`);
       stream.on('data', (data) => send({ type: 'output', data: data.toString('base64') }));
       stream.on('close', () => {
         send({ type: 'disconnected' });
