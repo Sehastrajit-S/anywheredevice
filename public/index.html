@@ -1,0 +1,490 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="mobile-web-app-capable" content="yes">
+  <title>AnywhereDevice</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { height: 100%; background: #0a0a1a; overflow: hidden; touch-action: manipulation; }
+    #terminal-container { width: 100%; height: 100%; transition: height 0.15s; }
+    @media (max-width: 767px) {
+      #terminal-container.has-bar { height: calc(100% - 64px - env(safe-area-inset-bottom)); }
+      #terminal-container.has-shell-bar { height: calc(100% - 52px - env(safe-area-inset-bottom)); }
+    }
+    #touch-bar {
+      display: none;
+      position: fixed; bottom: 0; left: 0; right: 0;
+      z-index: 100;
+      padding: 8px 12px;
+      padding-bottom: max(8px, env(safe-area-inset-bottom));
+      gap: 8px;
+      justify-content: center;
+      align-items: center;
+    }
+    #touch-bar.active { display: flex; }
+    #touch-bar button {
+      border: none; outline: none;
+      border-radius: 10px;
+      font-size: 20px;
+      font-weight: bold;
+      min-width: 56px; height: 48px;
+      cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      transition: transform 0.1s;
+    }
+    #touch-bar button:active { transform: scale(0.92); }
+    .tb-nav { flex: 1; max-width: 80px; }
+    .tb-select { flex: 2; max-width: 180px; font-size: 16px !important; }
+    .tb-back { flex: 1; max-width: 80px; font-size: 16px !important; }
+    #shell-bar {
+      display: none;
+      position: fixed; bottom: 0; left: 0; right: 0;
+      z-index: 100;
+      padding: 6px 8px;
+      padding-bottom: max(6px, env(safe-area-inset-bottom));
+      gap: 6px;
+      justify-content: center; align-items: center;
+      flex-wrap: wrap;
+    }
+    #shell-bar.active { display: flex; }
+    #shell-bar button {
+      border: none; outline: none;
+      border-radius: 8px;
+      font-size: 13px; font-weight: 600;
+      height: 38px; padding: 0 12px;
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      transition: transform 0.1s;
+    }
+    #shell-bar button:active { transform: scale(0.92); }
+    .sk { flex: 0 0 auto; }
+    .sk-wide { flex: 1; max-width: 120px; }
+    @media (min-width: 768px) {
+      #touch-bar, #shell-bar { display: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <div id="terminal-container"></div>
+
+  <div id="touch-bar">
+    <button class="tb-nav" id="tb-up">▲</button>
+    <button class="tb-nav" id="tb-down">▼</button>
+    <button class="tb-select" id="tb-enter">Select</button>
+    <button class="tb-back" id="tb-back" style="display:none">← Back</button>
+  </div>
+
+  <div id="shell-bar">
+    <button class="sk" id="sk-tab">Tab</button>
+    <button class="sk" id="sk-ctrl-c">Ctrl+C</button>
+    <button class="sk" id="sk-ctrl-d">Ctrl+D</button>
+    <button class="sk" id="sk-up">↑</button>
+    <button class="sk" id="sk-down">↓</button>
+    <button class="sk-wide" id="sk-exit">Exit</button>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-web-links@0.11.0/lib/addon-web-links.min.js"></script>
+  <script>
+    const VERSION = '2.0.0';
+    const isMobile = window.innerWidth < 768;
+
+    const THEMES = {
+      cyber:  { name: 'Cyber Neon', primary: '#06b6d4', secondary: '#8b5cf6', accent: '#22d3ee', highlight: '#f0abfc', dim: '#475569', logo: '#06b6d4', selector: '#22d3ee', error: '#f87171', warn: '#fbbf24', bg: '#0a0a1a' },
+      hacker: { name: 'Hacker',     primary: '#22c55e', secondary: '#16a34a', accent: '#4ade80', highlight: '#86efac', dim: '#475569', logo: '#22c55e', selector: '#4ade80', error: '#f87171', warn: '#fbbf24', bg: '#0a0a0a' },
+      sunset: { name: 'Sunset',     primary: '#f97316', secondary: '#ef4444', accent: '#fb923c', highlight: '#fbbf24', dim: '#6b7280', logo: '#f97316', selector: '#fb923c', error: '#f87171', warn: '#fbbf24', bg: '#1a0a0a' },
+      purple: { name: 'Purple Rain',primary: '#a78bfa', secondary: '#7c3aed', accent: '#c4b5fd', highlight: '#e9d5ff', dim: '#6b7280', logo: '#a78bfa', selector: '#c4b5fd', error: '#f87171', warn: '#fbbf24', bg: '#000000' },
+      ocean:  { name: 'Ocean',      primary: '#0ea5e9', secondary: '#0284c7', accent: '#38bdf8', highlight: '#7dd3fc', dim: '#64748b', logo: '#0ea5e9', selector: '#38bdf8', error: '#f87171', warn: '#fbbf24', bg: '#0a0f1a' },
+      mono:   { name: 'Mono',       primary: '#d4d4d8', secondary: '#a1a1aa', accent: '#e4e4e7', highlight: '#fafafa', dim: '#52525b', logo: '#d4d4d8', selector: '#e4e4e7', error: '#f87171', warn: '#fbbf24', bg: '#09090b' },
+    };
+
+    let currentTheme = localStorage.getItem('anyd-theme') || 'cyber';
+
+    const LOGO_FULL = [
+      ' █████╗ ███╗   ██╗██╗   ██╗██╗    ██╗██╗  ██╗███████╗██████╗ ███████╗',
+      '██╔══██╗████╗  ██║╚██╗ ██╔╝██║    ██║██║  ██║██╔════╝██╔══██╗██╔════╝',
+      '███████║██╔██╗ ██║ ╚████╔╝ ██║ █╗ ██║███████║█████╗  ██████╔╝█████╗  ',
+      '██╔══██║██║╚██╗██║  ╚██╔╝  ██║███╗██║██╔══██║██╔══╝  ██╔══██╗██╔══╝  ',
+      '██║  ██║██║ ╚████║   ██║   ╚███╔███╔╝██║  ██║███████╗██║  ██║███████╗',
+      '╚═╝  ╚═╝╚═╝  ╚═══╝   ╚═╝    ╚══╝╚══╝ ╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝╚══════╝',
+      '██████╗ ███████╗██╗   ██╗██╗ ██████╗███████╗',
+      '██╔══██╗██╔════╝██║   ██║██║██╔════╝██╔════╝',
+      '██║  ██║█████╗  ██║   ██║██║██║     █████╗  ',
+      '██║  ██║██╔══╝  ╚██╗ ██╔╝██║██║     ██╔══╝  ',
+      '██████╔╝███████╗ ╚████╔╝ ██║╚██████╗███████╗',
+      '╚═════╝ ╚══════╝  ╚═══╝  ╚═╝ ╚═════╝╚══════╝',
+    ];
+
+    const LOGO_COMPACT = [
+      '╔═╗ ┌─┐ ┬ ┬ ┬ ┬ ┬ ┬ ┬ ┬ ┌─┐ ┬─┐ ┌─┐',
+      '╠═╣ │ │ └┬┘ │││ ├─┤ ├┤  ├┬┘ ├┤ ',
+      '╩ ╩ ┘ └  ┴  └┴┘ ┴ ┴ └─┘ ┴└─ └─┘',
+      '┌┬┐ ┌─┐ ┬  ┬ ┬ ┌─┐ ┌─┐',
+      ' ││ ├┤  └┐┌┘ │ │   ├┤ ',
+      '─┴┘ └─┘  └┘  ┴ └─┘ └─┘',
+    ];
+
+    function rgb(hex, text) {
+      const r = parseInt(hex.slice(1,3),16), g = parseInt(hex.slice(3,5),16), b = parseInt(hex.slice(5,7),16);
+      return `\x1b[38;2;${r};${g};${b}m${text}\x1b[0m`;
+    }
+    function bold(text) { return `\x1b[1m${text}\x1b[0m`; }
+
+    function isCompact() { return term.cols < 75; }
+    function pad() { return isCompact() ? ' ' : '    '; }
+    function getLogo() { return isCompact() ? LOGO_COMPACT : LOGO_FULL; }
+
+    const fontSize = isMobile ? (window.innerWidth < 380 ? 10 : 11) : 14;
+
+    const term = new Terminal({
+      cursorBlink: false,
+      cursorStyle: 'bar',
+      cursorInactiveStyle: 'none',
+      fontSize,
+      fontFamily: "'Menlo', 'Cascadia Code', 'SF Mono', 'Consolas', monospace",
+      theme: { background: THEMES[currentTheme].bg, foreground: '#e4e4ef', cursor: 'transparent', selectionBackground: 'rgba(6,182,212,0.3)' },
+      scrollback: 5000,
+      allowProposedApi: true,
+    });
+
+    const fitAddon = new FitAddon.FitAddon();
+    term.loadAddon(fitAddon);
+    term.loadAddon(new WebLinksAddon.WebLinksAddon());
+    term.open(document.getElementById('terminal-container'));
+    fitAddon.fit();
+
+    function handleResize() {
+      fitAddon.fit();
+      if (mode === 'menu') renderMenu();
+      else if (mode === 'themes') renderThemes();
+    }
+    window.addEventListener('resize', handleResize);
+    screen.orientation?.addEventListener?.('change', () => setTimeout(handleResize, 200));
+
+    let devices = [];
+    let devicesLoaded = false;
+    let selectedIndex = 0;
+    let mode = 'menu';
+    let ws = null;
+
+    const touchBar = document.getElementById('touch-bar');
+    const shellBar = document.getElementById('shell-bar');
+    const tbBack = document.getElementById('tb-back');
+
+    const container = document.getElementById('terminal-container');
+
+    function updateBars() {
+      const mobile = window.innerWidth < 768;
+      const showMenu = mobile && (mode === 'menu' || mode === 'themes');
+      const showShell = mobile && mode === 'shell';
+      touchBar.classList.toggle('active', showMenu);
+      shellBar.classList.toggle('active', showShell);
+      container.classList.toggle('has-bar', showMenu);
+      container.classList.toggle('has-shell-bar', showShell);
+      tbBack.style.display = mode === 'themes' ? '' : 'none';
+      updateBarColors();
+      setTimeout(() => fitAddon.fit(), 20);
+    }
+
+    function updateBarColors() {
+      const t = THEMES[currentTheme];
+      document.querySelectorAll('#touch-bar button').forEach(b => {
+        b.style.background = t.accent + '22';
+        b.style.color = t.accent;
+        b.style.border = `1px solid ${t.accent}44`;
+      });
+      const sel = document.getElementById('tb-enter');
+      sel.style.background = t.accent;
+      sel.style.color = t.bg;
+      sel.style.border = `1px solid ${t.accent}`;
+      document.querySelectorAll('#shell-bar button').forEach(b => {
+        b.style.background = t.dim + '33';
+        b.style.color = t.primary;
+        b.style.border = `1px solid ${t.dim}44`;
+      });
+      const exit = document.getElementById('sk-exit');
+      exit.style.background = t.error + '33';
+      exit.style.color = t.error;
+      exit.style.border = `1px solid ${t.error}44`;
+      touchBar.style.background = t.bg + 'ee';
+      shellBar.style.background = t.bg + 'ee';
+    }
+
+    async function fetchDevices() {
+      try {
+        const res = await fetch('/api/devices');
+        const data = await res.json();
+        if (data.error) { devices = []; devicesLoaded = true; return; }
+        devices = data;
+      } catch { devices = []; }
+      devicesLoaded = true;
+    }
+
+    function renderMenu() {
+      const t = THEMES[currentTheme];
+      const p = pad();
+      const compact = isCompact();
+      term.reset();
+      term.options.theme = { background: t.bg, foreground: '#e4e4ef', cursor: 'transparent', selectionBackground: `${t.accent}44` };
+      term.write('\r\n');
+      for (const line of getLogo()) {
+        term.write(p + rgb(t.logo, line) + '\r\n');
+      }
+      term.write('\r\n');
+      if (compact) {
+        term.write(p + rgb(t.primary, 'Code anywhere') + ' ' + rgb(t.dim, `v${VERSION}`) + '\r\n');
+      } else {
+        term.write(p + rgb(t.primary, 'Code on any device, from anywhere') + '       ' + rgb(t.dim, `v${VERSION}`) + '\r\n');
+      }
+      term.write('\r\n');
+      const sepLen = compact ? Math.min(term.cols - 2, 36) : 50;
+      term.write(p + rgb(t.dim, '─'.repeat(sepLen)) + '\r\n');
+      term.write('\r\n');
+      term.write(p + rgb(t.highlight, 'Devices') + '  ' + rgb(t.secondary, `${devices.length} online`) + '\r\n');
+      term.write('\r\n');
+
+      if (devices.length === 0 && devicesLoaded) {
+        term.write(p + rgb(t.warn, 'No devices found.') + '\r\n');
+        term.write(p + rgb(t.dim, 'Run ') + rgb(t.accent, 'anyd') + rgb(t.dim, ' to set up') + '\r\n');
+        term.write('\r\n');
+      }
+
+      devices.forEach((d, i) => {
+        const arrow = i === selectedIndex ? rgb(t.selector, '❯ ') : '  ';
+        const tag = d.isSelf ? rgb(t.accent, '[L]') : d.source === 'tailscale' ? rgb(t.primary, '[TS]') : rgb(t.secondary, '[M]');
+        const name = i === selectedIndex ? bold(rgb(t.highlight, d.name)) : rgb('#e4e4ef', d.name);
+        if (compact) {
+          term.write(` ${arrow}${tag} ${name} ${rgb(t.dim, d.os)}\r\n`);
+        } else {
+          const host = rgb(t.secondary, `${d.username}@${d.host}`);
+          term.write(` ${arrow}${tag} ${name}  ${host}  ${rgb(t.dim, d.os)}\r\n`);
+        }
+      });
+
+      term.write('\r\n');
+      term.write(p + rgb(t.dim, '─'.repeat(sepLen)) + '\r\n');
+
+      const ta = selectedIndex === devices.length ? rgb(t.selector, '❯ ') : '  ';
+      const qa = selectedIndex === devices.length + 1 ? rgb(t.selector, '❯ ') : '  ';
+      term.write(` ${ta}${rgb(t.secondary, '/themes')}  ${rgb(t.dim, 'Color theme')}\r\n`);
+      term.write(` ${qa}${rgb(t.secondary, '/quit')}    ${rgb(t.dim, 'Close')}\r\n`);
+      term.write('\r\n');
+
+      if (!isMobile) {
+        term.write(p + rgb(t.dim, '↑↓ navigate  ⏎ select') + '\r\n');
+      }
+
+      updateBars();
+    }
+
+    function renderThemes() {
+      const t = THEMES[currentTheme];
+      const p = pad();
+      const compact = isCompact();
+      term.reset();
+      term.options.theme = { background: t.bg, foreground: '#e4e4ef', cursor: 'transparent', selectionBackground: `${t.accent}44` };
+      term.write('\r\n');
+      for (const line of getLogo()) {
+        term.write(p + rgb(t.logo, line) + '\r\n');
+      }
+      term.write('\r\n');
+      term.write(p + rgb(t.highlight, 'Themes') + '\r\n');
+      term.write('\r\n');
+
+      const themeKeys = Object.keys(THEMES);
+      themeKeys.forEach((key, i) => {
+        const theme = THEMES[key];
+        const arrow = i === selectedIndex ? rgb(t.selector, '❯ ') : '  ';
+        const cur = key === currentTheme ? rgb(t.accent, ' ◄') : '';
+        term.write(` ${arrow}${rgb(theme.logo, '█▓░')} ${rgb(theme.primary, theme.name)}${cur}\r\n`);
+      });
+
+      term.write('\r\n');
+      const ba = selectedIndex === themeKeys.length ? rgb(t.selector, '❯ ') : '  ';
+      term.write(` ${ba}${rgb(t.secondary, '← Back')}\r\n`);
+      term.write('\r\n');
+
+      if (!isMobile) {
+        term.write(p + rgb(t.dim, '↑↓ navigate  ⏎ select  esc back') + '\r\n');
+      }
+
+      updateBars();
+    }
+
+    function connectToDevice(device) {
+      mode = 'shell';
+      term.reset();
+      term.options.cursorBlink = true;
+      term.options.theme = { ...term.options.theme, cursor: THEMES[currentTheme].accent };
+      const t = THEMES[currentTheme];
+      term.write('\r\n');
+      term.write(pad() + rgb(t.dim, 'Connecting to ') + rgb(t.primary, device.name) + rgb(t.dim, '...') + '\r\n');
+      updateBars();
+
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${location.host}/ws`);
+
+      ws.onopen = () => {
+        ws.send(JSON.stringify({
+          type: 'shell',
+          device: device.name,
+          rows: term.rows,
+          cols: term.cols,
+        }));
+      };
+
+      ws.onmessage = (event) => {
+        const msg = JSON.parse(event.data);
+        if (msg.type === 'output') {
+          term.write(Uint8Array.from(atob(msg.data), c => c.charCodeAt(0)));
+        } else if (msg.type === 'disconnected') {
+          returnToMenu();
+        } else if (msg.type === 'error') {
+          returnToMenu();
+        }
+      };
+
+      ws.onclose = () => {
+        if (mode === 'shell') returnToMenu();
+      };
+    }
+
+    function returnToMenu() {
+      mode = 'menu';
+      selectedIndex = 0;
+      term.options.cursorBlink = false;
+      term.options.theme = { ...term.options.theme, cursor: 'transparent' };
+      container.classList.remove('has-shell-bar');
+      ws?.close();
+      ws = null;
+      renderMenu();
+    }
+
+    function goBack() {
+      mode = 'menu';
+      selectedIndex = 0;
+      renderMenu();
+    }
+
+    function navUp() {
+      if (mode === 'menu') {
+        selectedIndex = Math.max(0, selectedIndex - 1);
+        renderMenu();
+      } else if (mode === 'themes') {
+        selectedIndex = Math.max(0, selectedIndex - 1);
+        renderThemes();
+      }
+    }
+
+    function navDown() {
+      if (mode === 'menu') {
+        selectedIndex = Math.min(devices.length + 1, selectedIndex + 1);
+        renderMenu();
+      } else if (mode === 'themes') {
+        selectedIndex = Math.min(Object.keys(THEMES).length, selectedIndex + 1);
+        renderThemes();
+      }
+    }
+
+    function navSelect() {
+      if (mode === 'menu') {
+        if (selectedIndex < devices.length) {
+          connectToDevice(devices[selectedIndex]);
+        } else if (selectedIndex === devices.length) {
+          mode = 'themes';
+          selectedIndex = 0;
+          renderThemes();
+        } else {
+          term.reset();
+          term.write('\r\n' + pad() + rgb(THEMES[currentTheme].dim, 'Goodbye.') + '\r\n\r\n');
+          updateBars();
+        }
+      } else if (mode === 'themes') {
+        const themeKeys = Object.keys(THEMES);
+        if (selectedIndex < themeKeys.length) {
+          currentTheme = themeKeys[selectedIndex];
+          localStorage.setItem('anyd-theme', currentTheme);
+          renderThemes();
+        } else {
+          goBack();
+        }
+      }
+    }
+
+    // Touch bar handlers
+    document.getElementById('tb-up').addEventListener('click', navUp);
+    document.getElementById('tb-down').addEventListener('click', navDown);
+    document.getElementById('tb-enter').addEventListener('click', navSelect);
+    document.getElementById('tb-back').addEventListener('click', goBack);
+
+    // Shell bar handlers
+    function sendKey(key) {
+      if (ws?.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'input', data: btoa(key) }));
+      }
+    }
+    document.getElementById('sk-tab').addEventListener('click', () => sendKey('\t'));
+    document.getElementById('sk-ctrl-c').addEventListener('click', () => sendKey('\x03'));
+    document.getElementById('sk-ctrl-d').addEventListener('click', () => sendKey('\x04'));
+    document.getElementById('sk-up').addEventListener('click', () => sendKey('\x1b[A'));
+    document.getElementById('sk-down').addEventListener('click', () => sendKey('\x1b[B'));
+    document.getElementById('sk-exit').addEventListener('click', () => {
+      sendKey('exit\r');
+      setTimeout(() => { if (mode === 'shell') returnToMenu(); }, 1000);
+    });
+
+    term.onResize(({ rows, cols }) => {
+      if (ws?.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'resize', rows, cols }));
+      }
+    });
+
+    term.onData((data) => {
+      if (mode === 'shell') {
+        if (ws?.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'input', data: btoa(data) }));
+        }
+        return;
+      }
+
+      if (data === '\x1b[A') navUp();
+      else if (data === '\x1b[B') navDown();
+      else if (data === '\r') navSelect();
+      else if ((data === '\x1b' || data === 'q') && mode === 'themes') goBack();
+    });
+
+    if ('visualViewport' in window) {
+      window.visualViewport.addEventListener('resize', () => {
+        const barH = shellBar.classList.contains('active') ? 52 : touchBar.classList.contains('active') ? 64 : 0;
+        container.style.height = `${window.visualViewport.height - barH}px`;
+        fitAddon.fit();
+      });
+      window.visualViewport.addEventListener('scroll', () => {
+        window.scrollTo(0, 0);
+      });
+    }
+
+    const t0 = THEMES[currentTheme];
+    term.write('\r\n');
+    for (const line of getLogo()) {
+      term.write(pad() + rgb(t0.logo, line) + '\r\n');
+    }
+    term.write('\r\n');
+    term.write(pad() + rgb(t0.dim, 'Loading devices...') + '\r\n');
+
+    fetchDevices().then(() => {
+      renderMenu();
+      term.focus();
+    });
+  </script>
+</body>
+</html>

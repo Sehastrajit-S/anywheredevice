@@ -1,0 +1,27 @@
+# AnywhereDevice Configuration
+# Tailscale devices are auto-discovered. Add manual overrides below.
+# Copy this file to devices.yaml and edit it, or run `anyd` to auto-generate.
+
+defaults:
+  username: your-username
+  privateKey: ~/.ssh/id_ed25519
+
+# Manual devices or overrides (name matching a Tailscale device overrides it)
+devices:
+  # - name: my-server
+  #   host: 192.168.1.100
+  #   port: 22
+  #   username: admin
+  #   auth: key
+  #   privateKey: ~/.ssh/id_ed25519
+  #   defaultDir: /home/admin
+  #   os: linux
+  #
+  # - name: my-windows-pc
+  #   host: 100.x.x.x
+  #   port: 22
+  #   username: User
+  #   auth: key
+  #   privateKey: ~/.ssh/id_ed25519
+  #   defaultDir: C:/Users/User
+  #   os: windows

@@ -1,0 +1,6 @@
+# AnywhereDevice runs natively (not in Docker) so it can access
+# tailscale status and SSH keys directly.
+# Start: node src/server.js
+#
+# To use with tailscale serve (HTTPS proxy):
+#   tailscale serve --bg --https=8893 http://127.0.0.1:8895

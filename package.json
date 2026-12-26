@@ -1,0 +1,25 @@
+{
+  "name": "anywheredevice",
+  "version": "2.0.0",
+  "description": "AnywhereDevice — SSH into any Tailscale device and code from anywhere. CLI + web terminal.",
+  "type": "module",
+  "main": "src/server.js",
+  "bin": {
+    "anyd": "./src/cli.js"
+  },
+  "scripts": {
+    "start": "node src/cli.js",
+    "web": "node src/server.js",
+    "dev": "node src/cli.js"
+  },
+  "keywords": ["ssh", "tailscale", "terminal", "cli", "remote", "claude-code"],
+  "license": "MIT",
+  "dependencies": {
+    "chalk": "^5.3.0",
+    "express": "^4.18.2",
+    "inquirer": "^9.2.12",
+    "ssh2": "^1.15.0",
+    "ws": "^8.16.0",
+    "yaml": "^2.3.4"
+  }
+}
