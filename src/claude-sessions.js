@@ -11,6 +11,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const LIST_SCRIPT = String.raw`
 import glob, json, os, re, sys, time
 limit = int(sys.argv[1]); include_all = sys.argv[2] == "1"
+keep = set(sys.argv[3].split(",")) if len(sys.argv) > 3 else set()   # always listed (chats started from the app)
 base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
 uuid = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$")
 files = []
@@ -25,8 +26,9 @@ files.sort(reverse=True)
 
 running = ""
 try:
+    me = {str(os.getpid()), str(os.getppid())}   # our own command line carries the kept ids
     for pid in os.listdir("/proc"):
-        if pid.isdigit():
+        if pid.isdigit() and pid not in me:
             try:
                 with open("/proc/%s/cmdline" % pid, "rb") as f:
                     running += f.read().replace(b"\0", b" ").decode("utf-8", "replace") + "\n"
@@ -79,7 +81,7 @@ for mtime, size, path in files:
             first = prompt_text(o)
     if not cwd:
         continue
-    if entry == "sdk-cli" and not include_all:
+    if entry == "sdk-cli" and not include_all and sid not in keep:
         continue
     title = ai_title = summary = last = None
     for o in records(tail):
@@ -104,13 +106,14 @@ print(json.dumps(out))
 
 const sh = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
-export function listSessionsCommand(limit = 40, includeAll = false) {
+export function listSessionsCommand(limit = 40, includeAll = false, keepIds = []) {
   const n = Math.max(1, Math.min(200, Number.parseInt(limit, 10) || 40));
-  return `python3 -c ${sh(LIST_SCRIPT)} ${n} ${includeAll ? 1 : 0}`;
+  const keep = keepIds.filter(id => UUID.test(id)).slice(-500).join(',');
+  return `python3 -c ${sh(LIST_SCRIPT)} ${n} ${includeAll ? 1 : 0}${keep ? ` ${keep}` : ''}`;
 }
 
-export async function listClaudeSessions(conn, { limit, includeAll } = {}) {
-  const { stdout, stderr } = await execCommand(conn, listSessionsCommand(limit, includeAll));
+export async function listClaudeSessions(conn, { limit, includeAll, keepIds = [] } = {}) {
+  const { stdout, stderr } = await execCommand(conn, listSessionsCommand(limit, includeAll, keepIds));
   if (!stdout) {
     if (/python3: (command )?not found|No such file/i.test(stderr)) {
       throw new Error('Listing Claude sessions needs python3 on the device');

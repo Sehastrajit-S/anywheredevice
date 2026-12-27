@@ -6,6 +6,8 @@ import { dirname, resolve } from 'path';
 import { loadDevices, loadWebConfig } from './config.js';
 import { createConnection, execCommand, listDirectories } from './ssh.js';
 import { listClaudeSessions, resumeCommand } from './claude-sessions.js';
+import { readTranscript, runTurn } from './chat.js';
+import { appChatIds, rememberAppChat } from './app-chats.js';
 import { COOKIE_NAME, createAuth, loadToken, tokenMatches } from './auth.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -135,9 +137,28 @@ app.post('/api/claude-sessions', async (req, res) => {
     if (device.os === 'windows') return res.status(400).json({ error: 'Claude sessions are listed on Linux and macOS devices only' });
 
     conn = await createConnection(device);
-    const sessions = await listClaudeSessions(conn, { limit, includeAll: includeAll === true });
+    const sessions = await listClaudeSessions(conn, { limit, includeAll: includeAll === true, keepIds: appChatIds() });
     conn.end();
     res.json({ sessions });
+  } catch (err) {
+    conn?.end();
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// One conversation as chat messages, for the Android app.
+app.post('/api/claude-transcript', async (req, res) => {
+  const { deviceName, id, limit } = req.body || {};
+  let conn;
+  try {
+    const device = findDevice(deviceName);
+    if (!device) return res.status(404).json({ error: 'Device not found' });
+    if (device.os === 'windows') return res.status(400).json({ error: 'Claude sessions are listed on Linux and macOS devices only' });
+
+    conn = await createConnection(device);
+    const transcript = await readTranscript(conn, id, limit);
+    conn.end();
+    res.json(transcript);
   } catch (err) {
     conn?.end();
     res.status(500).json({ error: err.message });
@@ -194,6 +215,23 @@ wss.on('connection', (ws) => {
     });
   }
 
+  // One turn of a Claude Code conversation, streamed as events (Android app). msg.session = { id, cwd, fork }
+  // to continue a chat, or msg.cwd alone to start a new one there.
+  let chat = null;
+  async function runChat(msg) {
+    const device = findDevice(msg.device);
+    if (!device) throw new Error('Device not found');
+    if (device.os === 'windows') throw new Error('Claude chats need a Linux or macOS device');
+    const target = msg.session ? { id: msg.session.id, cwd: msg.session.cwd, fork: msg.session.fork === true } : { cwd: msg.cwd };
+
+    sshConn = await createConnection(device);
+    if (ws.readyState !== ws.OPEN) return;
+    await runTurn(sshConn, { ...target, text: msg.text }, (ev) => {
+      if (ev.type === 'session' && (!target.id || target.fork)) rememberAppChat(ev.id);
+      send({ type: 'chat', event: ev });
+    }, (handle) => { chat = handle; });
+  }
+
   ws.on('error', () => ws.terminate());
 
   ws.on('message', (raw) => {
@@ -204,6 +242,13 @@ wss.on('connection', (ws) => {
     if (msg.type === 'shell' && !started) {              // one shell per socket
       started = true;
       openShell(msg).catch((err) => send({ type: 'error', data: err.message }));
+    } else if (msg.type === 'chat' && !started) {        // one chat turn at a time per socket
+      started = true;
+      runChat(msg)
+        .catch((err) => send({ type: 'error', data: err.message }))
+        .finally(() => { started = false; chat = null; sshConn?.end(); sshConn = null; send({ type: 'done' }); });
+    } else if (msg.type === 'stop') {
+      chat?.stop();
     } else if (msg.type === 'input' && stream && typeof msg.data === 'string') {
       stream.write(Buffer.from(msg.data, 'base64'));
     } else if (msg.type === 'resize' && stream && Number.isInteger(msg.rows) && Number.isInteger(msg.cols)) {
@@ -213,9 +258,11 @@ wss.on('connection', (ws) => {
     }
   });
 
+  // A chat turn is not stopped when the socket drops (phones cut connections when the app goes to the
+  // background): Claude finishes the reply into the transcript, which the app reloads. Only `stop` ends it.
   ws.on('close', () => {
     stream?.close();
-    sshConn?.end();
+    if (!chat) sshConn?.end();          // a running chat turn ends its own connection when Claude exits
   });
 });
 

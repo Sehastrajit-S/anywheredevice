@@ -40,6 +40,12 @@ function cookieToken(req) {
   return null;
 }
 
+// The Android app sends the token as `Authorization: Bearer <token>` instead of a cookie.
+function bearerToken(req) {
+  const m = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '');
+  return m ? m[1] : null;
+}
+
 function cleanIp(ip) {
   return (ip || '').trim().replace(/^::ffff:/i, '');
 }
@@ -98,9 +104,14 @@ export function createAuth({ token, allowedUsers = [], allowedOrigins = [], whoi
     },
 
     // Browsers always send Origin on WebSockets and POSTs. It must be this site, or listed in allowedOrigins.
+    // A request with no Origin but a valid bearer token is the app, not a browser: a web page cannot set an
+    // Authorization header on a cross-site request without a CORS preflight, which this server never allows.
     originAllowed(req) {
       const { origin, host } = req.headers;
-      if (!origin) return false;
+      if (!origin) {
+        const given = bearerToken(req);
+        return !!given && tokenMatches(given, token);
+      }
       try {
         const url = new URL(origin);
         return url.host === host?.toLowerCase() || origins.has(url.origin);
@@ -108,7 +119,7 @@ export function createAuth({ token, allowedUsers = [], allowedOrigins = [], whoi
     },
 
     async isAuthorized(req) {
-      const given = cookieToken(req);
+      const given = cookieToken(req) || bearerToken(req);
       if (given && tokenMatches(given, token)) return true;
       if (users.size === 0) return false;
       const ip = clientIp(req);

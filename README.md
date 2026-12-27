@@ -191,13 +191,24 @@ Claude Code saves every conversation on the machine where it ran (`~/.claude/pro
 
 In the web UI choose **/claude**: it lists the chats on that device, newest first (title, folder, age; `●` marks one that is open right now). Tap a chat, then **Continue this chat** (`claude --resume <id>` in its folder) or **Continue a copy** (`--fork-session`, a new chat with the same history: use it while the chat is still open in the desktop app, because two windows writing to one chat mix up its history). Headless `claude -p` runs are hidden unless you choose *Show headless runs*. Listing needs `python3` on the device (Linux or macOS).
 
+### Android app: Anywhere
+
+`android/` is a native chat app for the same conversations: a drawer of your chats (newest first, `●` = open right now), each one shown as chat bubbles with collapsible tool steps, replies streaming in live, a Stop button, and new chats in a folder you pick. It follows the phone's dark mode.
+
+- Sign in with the server address (e.g. `https://anywhere.magickite`) and the web token; the app sends it as `Authorization: Bearer <token>`.
+- Each message runs one turn of Claude Code on the device: `claude -p --resume <id> --permission-mode auto` (auto mode: Claude decides which actions are safe). Chats still open elsewhere offer *Continue a copy* (`--fork-session`).
+- If the phone drops the connection (app in the background), Claude finishes the reply on the server; the app reloads the chat when you come back.
+- Build: `android/build.sh` (Docker, signed release APK in `android/dist/`); publish the next version on the tailnet with `android/publish.sh "What's new"`. The signing key is `android/keystore/` (gitignored): back it up, or phones can't update in place.
+
+Server API used by the app: `POST /api/claude-sessions`, `POST /api/claude-transcript` (a chat as messages), and the WebSocket message `{type: "chat", device, text, session: {id, cwd, fork} | cwd}` answered with `{type: "chat", event}` events and `{type: "done"}`; `{type: "stop"}` ends the turn.
+
 ---
 
 ## Security
 
 The web UI gives a shell on your devices, so treat access to it like an SSH key.
 
-- **Sign-in is required.** A random token is created on first start and saved in `.web-token`. Set `ANYD_TOKEN` (20+ characters) to choose your own. To revoke all sessions, delete `.web-token` (or change `ANYD_TOKEN`) and restart.
+- **Sign-in is required.** The Android app sends the same token as a bearer token (a request with no `Origin` header and a valid token is the app; browsers always send `Origin`). A random token is created on first start and saved in `.web-token`. Set `ANYD_TOKEN` (20+ characters) to choose your own. To revoke all sessions, delete `.web-token` (or change `ANYD_TOKEN`) and restart.
 - **Local by default.** The server listens on `127.0.0.1`. Use `tailscale serve` or an HTTPS reverse proxy for remote access. Avoid setting `host: 0.0.0.0`: that is plain HTTP on every network you join.
 - **Tailscale sign-in (optional).** Accounts in `allowedUsers` get in without the token, checked with `tailscale whois`. Tagged devices always need the token. The server trusts the last `X-Forwarded-For` address from a proxy on the same machine, so use this only if your proxy sets that header itself (`tailscale serve` does; in nginx use `proxy_set_header X-Forwarded-For $remote_addr;`) and you trust the other local accounts on that machine.
 - **Other websites are refused.** Requests must come from the page's own address. `localhost`, IP addresses and `*.ts.net` names work as is; add any other host name to `allowedOrigins`.

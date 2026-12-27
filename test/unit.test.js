@@ -116,6 +116,9 @@ test('Claude sessions are listed newest first, with titles, skipping headless ru
   assert.equal(list[1].recent, false);
   assert.equal(run(10, true).length, 3);
   assert.equal(run(1, true).length, 1);
+  const kept = run(10, false, [ids[2], 'not-a-uuid; rm -rf ~']);     // chats started from the app stay listed
+  assert.deepEqual(kept.map(s => s.id).sort(), [...ids].sort());
+  assert.ok(kept.every(s => !s.running), 'its own command line must not make a session look open');
   assert.match(listSessionsCommand('1; rm -rf /'), / 1 0$/);
 });
 
