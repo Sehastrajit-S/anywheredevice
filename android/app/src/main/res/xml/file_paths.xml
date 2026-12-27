@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Camera photos are taken into the app's cache (camera/), then attached like any picked file. -->
+<paths>
+    <cache-path name="camera" path="camera/" />
+</paths>

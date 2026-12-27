@@ -9,6 +9,7 @@ import ssh2 from 'ssh2';
 import { WebSocket } from 'ws';
 
 const TOKEN = 'test-token-test-token-test-token';
+const HOOK_TOKEN = 'hook-token-hook-token-hook-token';
 const newKey = () => ssh2.utils.generateKeyPairSync('ed25519').private;
 
 // A small SSH server whose "shell" echoes what it receives.
@@ -74,7 +75,7 @@ test('web server end to end', { timeout: 30_000 }, async (t) => {
     devices: [{ name: 'box', host: '127.0.0.1', port: sshPort, username: 'me', privateKey: join(dir, 'key'), os: 'linux' }],
   }));
 
-  const env = { ...process.env, PORT: '0', ANYD_TOKEN: TOKEN, ANYD_CONFIG: join(dir, 'devices.yaml'), ANYD_KNOWN_HOSTS: join(dir, 'known.json') };
+  const env = { ...process.env, PORT: '0', ANYD_TOKEN: TOKEN, ANYD_HOOK_TOKEN: HOOK_TOKEN, ANYD_UPLOADS: join(dir, 'up'), ANYD_CONFIG: join(dir, 'devices.yaml'), ANYD_KNOWN_HOSTS: join(dir, 'known.json') };
   delete env.HOST;
   const child = spawn(process.execPath, [fileURLToPath(new URL('../src/server.js', import.meta.url))], { env, stdio: ['ignore', 'pipe', 'inherit'] });
   t.after(() => child.kill());
@@ -135,6 +136,41 @@ test('web server end to end', { timeout: 30_000 }, async (t) => {
   const badWs = await openSocket(base, { Cookie, Origin: base });
   assert.match(await shell(badWs, '', 'never', { resume: { id: 'x;id', cwd: '/w' } }), /^error: Invalid session id/);
   badWs.close();
+
+  // Notifications: first contact learns the cursor, then a hook event wakes the long poll.
+  const bearer = { Authorization: `Bearer ${TOKEN}` };
+  assert.equal((await fetch(`${base}/api/notifications`)).status, 401);
+  const first = await (await fetch(`${base}/api/notifications`, { headers: bearer })).json();
+  assert.deepEqual(first.events, []);
+  const waiting = fetch(`${base}/api/notifications?after=${first.last}&wait=10`, { headers: bearer }).then(r => r.json());
+  const hook = (headers, body) => fetch(`${base}/api/hook?entry=claude-desktop`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+  });
+  const stop = { hook_event_name: 'Stop', session_id: id, cwd: '/w', last_assistant_message: 'All tests pass.' };
+  assert.equal((await hook({ Authorization: `Bearer ${TOKEN}` }, stop)).status, 403);          // web token is not the hook token
+  assert.equal((await hook({ Authorization: `Bearer ${HOOK_TOKEN}`, 'X-Forwarded-For': '1.2.3.4' }, stop)).status, 403);
+  assert.deepEqual(await (await hook({ Authorization: `Bearer ${HOOK_TOKEN}` }, stop)).json(), { ok: true, sent: true });
+  const got = await waiting;
+  assert.equal(got.events.length, 1);
+  assert.equal(got.events[0].kind, 'done');
+  assert.equal(got.events[0].source, 'desktop');
+  assert.equal(got.events[0].text, 'All tests pass.');
+
+  // Uploads: chunks in order, a retried chunk is not added twice.
+  const started = await (await fetch(`${base}/api/uploads`, {
+    method: 'POST', headers: { ...bearer, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: '../a b.png', size: 6 }),
+  })).json();
+  const put = (offset, data) => fetch(`${base}/api/uploads/${started.id}?offset=${offset}`, {
+    method: 'PUT', headers: { ...bearer, 'Content-Type': 'application/octet-stream' }, body: data,
+  });
+  assert.equal((await (await put(0, 'abc')).json()).received, 3);
+  assert.equal((await (await put(0, 'abc')).json()).received, 3);   // retried
+  assert.equal((await put(5, 'x')).status, 400);
+  assert.equal((await (await put(3, 'def')).json()).received, 6);
+  assert.equal((await fetch(`${base}/api/uploads`, {
+    method: 'POST', headers: { ...bearer, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'big', size: 26 * 1024 * 1024 }),
+  })).status, 400);
+  assert.equal((await fetch(`${base}/api/attachment?device=box&path=/etc/passwd`, { headers: bearer })).status, 400);
 
   // Same address, different host key: must be refused.
   sshd.close();
