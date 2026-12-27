@@ -12,8 +12,10 @@ if [ ! -f keystore/release.jks ]; then           # first build: make the signing
     -dname "CN=Anywhere, O=magickite" -storepass "$(cat keystore/pass)" -keypass "$(cat keystore/pass)"
   chmod 600 keystore/release.jks
 fi
+# Own Gradle cache (other apps' builds lock the shared one); a new Docker volume is owned by root at first.
+docker run --rm -v aw-android-gradle:/gradle bb-android-build chown "$(id -u):$(id -g)" /gradle
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e GRADLE_USER_HOME=/gradle \
   -e AW_KS_PASS="$(cat keystore/pass)" -e AW_VERSION_CODE -e AW_VERSION_NAME \
-  -v bb-android-gradle:/gradle -v "$PWD:/src" -w /src bb-android-build gradle --no-daemon -q assembleRelease
+  -v aw-android-gradle:/gradle -v "$PWD:/src" -w /src bb-android-build gradle --no-daemon -q assembleRelease
 mkdir -p dist && cp app/build/outputs/apk/release/app-release.apk dist/anywhere.apk
 echo "dist/anywhere.apk  $(sha256sum dist/anywhere.apk | cut -c1-16)…"

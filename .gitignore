@@ -5,3 +5,4 @@ devices.yaml
 .known_hosts.json*
 *.log
 .app-chats.json*
+.hook-token

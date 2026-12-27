@@ -1,6 +1,7 @@
 // Chat with Claude Code sessions for the Android app: read a conversation as messages, and run one turn of it
 // headless (`claude -p --resume <id>`) with the reply streamed back as simple events.
 import { execCommand } from './ssh.js';
+import { DEVICE_DIR, splitAttachments } from './uploads.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const sh = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -120,7 +121,10 @@ export function toMessages(records) {
         if (tool) Object.assign(tool, { result: res.text, isError: res.isError });
       }
       const text = r.meta ? null : promptText(r.content);
-      if (text) messages.push({ role: 'user', text, time: r.time });
+      if (text) {
+        const { text: shown, attachments } = splitAttachments(text);
+        messages.push(attachments.length ? { role: 'user', text: shown, attachments, time: r.time } : { role: 'user', text, time: r.time });
+      }
     } else if (r.role === 'assistant') {
       const blocks = assistantBlocks(r.content);
       if (!blocks.length) continue;
@@ -149,8 +153,10 @@ export async function readTranscript(conn, id, limit = 400) {
 
 // The command that runs one turn. The prompt goes in on stdin, so it is never part of the command line.
 // Auto mode: Claude decides which actions are safe, as in the desktop app.
-export function chatCommand({ id, cwd, fork = false } = {}) {
+// withFiles: the message has attachments, so Claude may read the uploads folder without asking.
+export function chatCommand({ id, cwd, fork = false, withFiles = false } = {}) {
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'auto'];
+  if (withFiles) args.push('--add-dir', `"${DEVICE_DIR}"`);
   if (id) args.push('--resume', checkId(id));
   if (id && fork) args.push('--fork-session');
   // The first line is the process id (the shell execs claude, so it keeps it), so Stop can kill exactly that.
@@ -187,9 +193,9 @@ export function streamEvents(line) {
 
 // Runs one turn on an open SSH connection. onEvent gets each event; resolves when Claude exits.
 // Returns { stop } synchronously through the onStart callback so the caller can cancel.
-export function runTurn(conn, { id, cwd, fork, text }, onEvent, onStart) {
+export function runTurn(conn, { id, cwd, fork, text, withFiles }, onEvent, onStart) {
   if (typeof text !== 'string' || !text.trim() || text.length > 100_000) throw new Error('Empty or too long message');
-  const command = chatCommand({ id, cwd, fork });
+  const command = chatCommand({ id, cwd, fork, withFiles });
   return new Promise((resolve, reject) => {
     conn.exec(command, (err, stream) => {
       if (err) return reject(err);

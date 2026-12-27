@@ -2,6 +2,11 @@ package com.magickite.anywhere
 
 import android.app.Application
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.LruCache
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -14,6 +19,9 @@ import kotlinx.coroutines.withContext
 import okhttp3.WebSocket
 
 const val DEFAULT_SERVER = "https://anywhere.magickite"
+
+/** A file picked for the next message, with its size (needed to upload it in chunks). */
+data class PendingFile(val att: Attachment, val size: Long)
 
 /** The chat on screen: an existing session, or a new one that starts in [cwd] when the first message is sent. */
 data class OpenChat(val id: String?, val cwd: String, val title: String, val active: Boolean = false)
@@ -60,6 +68,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var release by mutableStateOf<Release?>(null)
         private set
 
+    // Attachments for the next message, and what the upload is doing ("Sending photo.jpg (40%)").
+    val pending = mutableStateListOf<PendingFile>()
+    var uploadStatus by mutableStateOf<String?>(null)
+        private set
+    private val thumbs = LruCache<String, Bitmap>(40)
+
     init {
         if (signedIn) refreshSessions()
         viewModelScope.launch { release = latestRelease() }
@@ -77,6 +91,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             device = pick.name
             prefs.edit().putString("server", server).putString("token", token).putString("device", device).apply()
             api = candidate
+            Notifier.setCursor(getApplication(), -1)
+            Notifier.sync(getApplication())
             refreshSessions()
             null
         } catch (e: ApiError) {
@@ -90,6 +106,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         device = ""
         sessions.clear()
         closeChat()
+        Notifier.sync(getApplication())
     }
 
     fun refreshSessions() {
@@ -115,8 +132,75 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun open(s: Session) {
         if (busy) return
         chat = OpenChat(s.id, s.cwd, s.title, s.active)
+        Notifier.cancelFor(getApplication(), s.id)
         reload()
     }
+
+    /** Tapped a notification: open that chat (the drawer list may not have it yet). */
+    fun openFromNotification(id: String, cwd: String?, title: String?) {
+        if (busy || !signedIn) return
+        if (chat?.id == id) { reload(); return }
+        val s = sessions.firstOrNull { it.id == id }
+        if (s != null) { open(s); return }
+        chat = OpenChat(id, cwd ?: "/", title ?: "Chat")
+        Notifier.cancelFor(getApplication(), id)
+        reload()
+        refreshSessions()
+    }
+
+    // ---- attachments ----
+
+    fun attach(uris: List<Uri>) {
+        val cr = getApplication<Application>().contentResolver
+        for (u in uris) {
+            if (pending.size >= 10) { uploadStatus = "Up to 10 files per message."; break }
+            if (pending.any { it.att.uri == u }) continue
+            var name = "file"
+            var size = -1L
+            runCatching {
+                cr.query(u, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        c.getString(0)?.let { name = it }
+                        if (!c.isNull(1)) size = c.getLong(1)
+                    }
+                }
+            }
+            if (size < 0) size = runCatching { cr.openAssetFileDescriptor(u, "r")?.use { it.length } ?: -1L }.getOrDefault(-1L)
+            if (size <= 0) { uploadStatus = "Couldn't read $name."; continue }
+            if (size > 25L * 1024 * 1024) { uploadStatus = "$name is over 25 MB."; continue }
+            val mime = cr.getType(u) ?: ""
+            pending.add(PendingFile(Attachment(name, uri = u, mime = mime), size))
+            uploadStatus = null
+        }
+    }
+
+    fun unattach(f: PendingFile) { pending.remove(f) }
+
+    /** A small picture of an attached image: from the phone while sending, from the server afterwards. */
+    suspend fun thumbnail(a: Attachment): Bitmap? {
+        val key = a.uri?.toString() ?: a.path ?: return null
+        thumbs.get(key)?.let { return it }
+        val bytes = try {
+            if (a.uri != null) withContext(Dispatchers.IO) {
+                getApplication<Application>().contentResolver.openInputStream(a.uri)?.use { it.readBytes() }
+            } else api.attachmentBytes(device, a.path!!)
+        } catch (e: Exception) { null } ?: return null
+        val bmp = withContext(Dispatchers.Default) { decodeSmall(bytes, 360) } ?: return null
+        thumbs.put(key, bmp)
+        return bmp
+    }
+
+    /** The full picture, for the viewer. */
+    suspend fun fullImage(a: Attachment): Bitmap? {
+        val bytes = try {
+            if (a.uri != null) withContext(Dispatchers.IO) {
+                getApplication<Application>().contentResolver.openInputStream(a.uri)?.use { it.readBytes() }
+            } else api.attachmentBytes(device, a.path!!)
+        } catch (e: Exception) { null } ?: return null
+        return withContext(Dispatchers.Default) { decodeSmall(bytes, 2048) }
+    }
+
+    suspend fun testNotification(): String = try { api.testNotification(); "Sent. It should pop up in a second." } catch (e: ApiError) { e.message ?: "Failed." }
 
     fun newChat(cwd: String) {
         if (busy) return
@@ -157,12 +241,38 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     /** Sends a message. [fork]: continue a copy of the chat (new session id) instead of the chat itself. */
     fun send(text: String, fork: Boolean = false) {
         val c = chat ?: return
-        if (busy || text.isBlank()) return
+        val files = pending.toList()
+        if (busy || (text.isBlank() && files.isEmpty())) return
         busy = true
         liveText = ""
-        messages.add(Msg.User(text.trim()))
-        socket = api.chat(device, c.id, c.cwd, fork, text.trim()) { ev ->
-            viewModelScope.launch(Dispatchers.Main) { onEvent(ev) }
+        pending.clear()
+        val userMsg = Msg.User(text.trim(), files.map { it.att })
+        messages.add(userMsg)
+        val title = if (c.id != null) c.title else null
+        viewModelScope.launch {
+            val ids = mutableListOf<String>()
+            try {
+                val cr = getApplication<Application>().contentResolver
+                files.forEachIndexed { i, f ->
+                    val label = if (files.size > 1) "Sending ${i + 1} of ${files.size}: ${f.att.name}" else "Sending ${f.att.name}"
+                    uploadStatus = label
+                    ids += api.upload(cr, f.att, f.size) { sent ->
+                        val pct = (sent * 100 / f.size.coerceAtLeast(1)).toInt()
+                        viewModelScope.launch(Dispatchers.Main) { uploadStatus = "$label ($pct%)" }
+                    }
+                }
+            } catch (e: ApiError) {
+                uploadStatus = null
+                messages.remove(userMsg)
+                pending.addAll(files)                     // keep them so Send can be tried again
+                messages.add(Msg.Problem(e.message ?: "Couldn't send the files."))
+                busy = false
+                return@launch
+            }
+            uploadStatus = null
+            socket = api.chat(device, c.id, c.cwd, fork, text.trim(), title, ids) { ev ->
+                viewModelScope.launch(Dispatchers.Main) { onEvent(ev) }
+            }
         }
     }
 
@@ -175,7 +285,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             is ChatEvent.SessionStarted -> {
                 val c = chat ?: return
                 if (c.id != ev.id) {
-                    val title = if (c.id == null) (messages.firstOrNull() as? Msg.User)?.text?.take(60) ?: c.title else "${c.title} (copy)"
+                    val first = messages.firstOrNull() as? Msg.User
+                    val title = if (c.id == null) first?.text?.takeIf { it.isNotBlank() }?.take(60) ?: first?.files?.firstOrNull()?.name ?: c.title
+                    else "${c.title} (copy)"
                     chat = c.copy(id = ev.id, title = title, active = false)
                 }
             }
@@ -214,4 +326,14 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+}
+
+/** Decodes an image no bigger than about [max] pixels on its long side. */
+fun decodeSmall(bytes: ByteArray, max: Int): Bitmap? {
+    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+    if (o.outWidth <= 0) return null
+    var sample = 1
+    while (maxOf(o.outWidth, o.outHeight) / (sample * 2) >= max) sample *= 2
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
 }

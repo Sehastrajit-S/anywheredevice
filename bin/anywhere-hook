@@ -1,0 +1,12 @@
+#!/bin/sh
+# Claude Code hook (Stop, Notification) -> AnywhereDevice -> notification on the phone (the Anywhere app).
+# Installed by `node bin/hooks.js install`. Never blocks or fails Claude: any problem is ignored.
+case "$CLAUDE_CODE_ENTRYPOINT" in sdk*) cat >/dev/null; exit 0 ;; esac   # headless runs: scripts, the app itself
+dir=$(dirname "$(readlink -f "$0")")
+tok=$(cat "${ANYD_HOOK_TOKEN_FILE:-$dir/../.hook-token}" 2>/dev/null) || { cat >/dev/null; exit 0; }
+# The token goes in through a file descriptor, so it never shows in the process list.
+curl -s -o /dev/null --max-time 3 -X POST -H 'Content-Type: application/json' -H @/dev/fd/3 --data-binary @- \
+  "http://127.0.0.1:${ANYD_PORT:-8895}/api/hook?entry=${CLAUDE_CODE_ENTRYPOINT:-unknown}" 3<<HDR || true
+Authorization: Bearer $tok
+HDR
+exit 0

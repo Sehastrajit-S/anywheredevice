@@ -2,6 +2,8 @@ package com.magickite.anywhere
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import android.content.ContentResolver
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -41,8 +43,13 @@ sealed interface Block {
     ) : Block
 }
 
+/** A file on a message: [path] on the device once sent, [uri] on the phone while it's being sent. */
+data class Attachment(val name: String, val path: String? = null, val uri: android.net.Uri? = null, val mime: String = "") {
+    val isImage get() = mime.startsWith("image/") || Regex("\\.(jpe?g|png|gif|webp|heic)$", RegexOption.IGNORE_CASE).containsMatchIn(name)
+}
+
 sealed interface Msg {
-    data class User(val text: String) : Msg
+    data class User(val text: String, val files: List<Attachment> = emptyList()) : Msg
     data class Assistant(val blocks: List<Block>) : Msg
     data class Problem(val text: String) : Msg
 }
@@ -135,7 +142,9 @@ class Api(server: String, private val token: String) {
         val j = post("/api/claude-transcript", JSONObject().put("deviceName", device).put("id", id))
         return j.getJSONArray("messages").objects().mapNotNull { m ->
             when (m.optString("role")) {
-                "user" -> Msg.User(m.optString("text"))
+                "user" -> Msg.User(m.optString("text"), m.optJSONArray("attachments")?.objects()?.map {
+                    Attachment(it.optString("name"), it.optString("path"))
+                } ?: emptyList())
                 "assistant" -> Msg.Assistant(parseBlocks(m.optJSONArray("blocks")))
                 else -> null
             }
@@ -146,10 +155,15 @@ class Api(server: String, private val token: String) {
      * Runs one turn: continue [sessionId] (or start a new chat in [cwd] when it is null). Events arrive on a
      * background thread. Returns the socket; send {"type":"stop"} through [stop] to cancel.
      */
-    fun chat(device: String, sessionId: String?, cwd: String, fork: Boolean, text: String, onEvent: (ChatEvent) -> Unit): WebSocket {
+    fun chat(
+        device: String, sessionId: String?, cwd: String, fork: Boolean, text: String, title: String?,
+        attachments: List<String>, onEvent: (ChatEvent) -> Unit,
+    ): WebSocket {
         val wsUrl = base.replaceFirst(Regex("^http"), "ws") + "/ws"
         val req = Request.Builder().url(wsUrl).header("Authorization", "Bearer $token").build()
         val msg = JSONObject().put("type", "chat").put("device", device).put("text", text)
+        if (title != null) msg.put("title", title)
+        if (attachments.isNotEmpty()) msg.put("attachments", JSONArray(attachments))
         if (sessionId != null) msg.put("session", JSONObject().put("id", sessionId).put("cwd", cwd).put("fork", fork))
         else msg.put("cwd", cwd)
         var finished = false
@@ -183,6 +197,62 @@ class Api(server: String, private val token: String) {
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = finish(ChatEvent.Done)
         })
     }
+
+    /**
+     * Uploads one file in chunks (the server takes at most [CHUNK]-sized bodies); returns its upload id for
+     * [chat]. [onProgress] gets the bytes sent so far.
+     */
+    suspend fun upload(cr: ContentResolver, a: Attachment, size: Long, onProgress: (Long) -> Unit): String = withContext(Dispatchers.IO) {
+        val start = call("/api/uploads", JSONObject().put("name", a.name).put("size", size).put("mime", a.mime))
+        val id = start.getString("id")
+        val chunk = start.optInt("chunk", 512 * 1024).coerceIn(64 * 1024, 768 * 1024)
+        val input = cr.openInputStream(a.uri ?: throw ApiError("No file")) ?: throw ApiError("Couldn't open ${a.name}.")
+        input.use { ins ->
+            val buf = ByteArray(chunk)
+            var offset = 0L
+            while (offset < size) {
+                var n = 0
+                while (n < chunk) { val r = ins.read(buf, n, chunk - n); if (r < 0) break; n += r }
+                if (n <= 0) break
+                val body = buf.copyOf(n).toRequestBody("application/octet-stream".toMediaType())
+                var tries = 0
+                while (true) {
+                    try {
+                        val req = Request.Builder().url("$base/api/uploads/$id?offset=$offset")
+                            .header("Authorization", "Bearer $token").put(body).build()
+                        http.newCall(req).execute().use { res ->
+                            if (res.code >= 400) {
+                                val err = runCatching { JSONObject(res.body?.string() ?: "").optString("error") }.getOrNull()
+                                throw ApiError(err?.ifBlank { null } ?: "Upload failed (${res.code}).", res.code)
+                            }
+                        }
+                        break
+                    } catch (e: IOException) {
+                        if (++tries >= 4) throw ApiError("Upload of ${a.name} failed: can't reach the server.")
+                        Thread.sleep(1000L * tries)
+                    }
+                }
+                offset += n
+                onProgress(offset)
+            }
+            if (offset != size) throw ApiError("${a.name} changed while it was being sent.")
+        }
+        id
+    }
+
+    /** An attached file, read back from the device (thumbnails). */
+    suspend fun attachmentBytes(device: String, path: String): ByteArray = withContext(Dispatchers.IO) {
+        val url = "$base/api/attachment".toHttpUrl().newBuilder().addQueryParameter("device", device).addQueryParameter("path", path).build()
+        val req = Request.Builder().url(url).header("Authorization", "Bearer $token").build()
+        try {
+            http.newCall(req).execute().use { res ->
+                if (res.code >= 400) throw ApiError("HTTP ${res.code}", res.code)
+                res.body?.bytes() ?: ByteArray(0)
+            }
+        } catch (e: IOException) { throw ApiError("Can't reach the server.") }
+    }
+
+    suspend fun testNotification() { call("/api/notifications/test", JSONObject()) }
 
     fun stop(ws: WebSocket) {
         ws.send(JSONObject().put("type", "stop").toString())

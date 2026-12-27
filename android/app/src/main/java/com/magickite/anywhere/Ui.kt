@@ -1,8 +1,38 @@
 package com.magickite.anywhere
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -161,6 +191,35 @@ private fun Main(vm: AppModel) {
     var pickFolder by remember { mutableStateOf(false) }
     var confirmFork by remember { mutableStateOf<String?>(null) }   // text waiting for "copy or continue?"
     var draft by rememberSaveable { mutableStateOf("") }
+    val context = LocalContext.current
+    var viewing by remember { mutableStateOf<Attachment?>(null) }
+    var notifySettings by remember { mutableStateOf(false) }
+
+    val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { vm.attach(it) }
+    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { vm.attach(it) }
+    var cameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        cameraUri?.let { if (ok) vm.attach(listOf(it)) }
+    }
+    fun openCamera() {
+        val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+        dir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 86_400_000 }?.forEach { it.delete() }
+        val f = File(dir, "photo-${System.currentTimeMillis()}.jpg")
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", f)
+        cameraUri = uri
+        runCatching { takePhoto.launch(uri) }
+    }
+
+    // Ask once for permission to notify (Android 13+); the setting can be changed later in the drawer.
+    val askNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { Notifier.sync(context) }
+    LaunchedEffect(Unit) {
+        val pr = Notifier.prefs(context)
+        if (Build.VERSION.SDK_INT >= 33 && !Notifier.canNotify(context) && !pr.getBoolean("asked", false)) {
+            pr.edit().putBoolean("asked", true).apply()
+            askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    LaunchedEffect(vm.chat?.id) { Notifier.visibleChat = vm.chat?.id }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         vm.refreshSessions()
@@ -175,7 +234,8 @@ private fun Main(vm: AppModel) {
         drawerState = drawer,
         drawerContent = {
             Drawer(vm, onPick = { s -> vm.open(s); scope.launch { drawer.close() } },
-                onNew = { vm.closeChat(); scope.launch { drawer.close() } })
+                onNew = { vm.closeChat(); scope.launch { drawer.close() } },
+                onNotifications = { notifySettings = true; scope.launch { drawer.close() } })
         },
     ) {
         Scaffold(
@@ -204,15 +264,24 @@ private fun Main(vm: AppModel) {
         ) { pad ->
             Column(Modifier.fillMaxSize().padding(pad).imePadding()) {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    if (vm.chat == null) Home(vm) else Conversation(vm)
+                    if (vm.chat == null) Home(vm) else Conversation(vm) { viewing = it }
                 }
                 if (vm.chat == null) {
                     FolderChip(startFolder) { pickFolder = true }
                 }
+                vm.uploadStatus?.let {
+                    Text(it, color = p.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp))
+                }
+                if (vm.pending.isNotEmpty()) PendingRow(vm) { viewing = it }
                 Composer(
                     text = draft,
                     onText = { draft = it },
                     busy = vm.busy,
+                    hasFiles = vm.pending.isNotEmpty(),
+                    onPhotos = { pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    onCamera = ::openCamera,
+                    onFiles = { pickFiles.launch(arrayOf("*/*")) },
                     placeholder = if (vm.chat == null) "How can I help?" else "Reply…",
                     onStop = vm::stop,
                     onSend = { text ->
@@ -231,6 +300,8 @@ private fun Main(vm: AppModel) {
         }
     }
 
+    viewing?.let { ImageViewer(vm, it) { viewing = null } }
+    if (notifySettings) NotifyDialog(vm) { notifySettings = false }
     if (pickFolder) FolderDialog(vm.recentFolders(), startFolder, onDismiss = { pickFolder = false }) {
         folder = it; pickFolder = false
     }
@@ -285,7 +356,7 @@ private fun greeting(): String {
 // ---------- Conversation ----------
 
 @Composable
-private fun Conversation(vm: AppModel) {
+private fun Conversation(vm: AppModel, onView: (Attachment) -> Unit) {
     val p = LocalPalette.current
     val list = rememberLazyListState()
     val count = vm.messages.size + (if (vm.busy) 1 else 0)
@@ -302,7 +373,7 @@ private fun Conversation(vm: AppModel) {
             modifier = Modifier.fillMaxSize()) {
             items(vm.messages) { m ->
                 when (m) {
-                    is Msg.User -> UserBubble(m.text)
+                    is Msg.User -> UserBubble(vm, m, onView)
                     is Msg.Assistant -> AssistantMessage(m.blocks)
                     is Msg.Problem -> Text(m.text, color = p.danger, fontSize = 14.sp,
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.danger.copy(alpha = 0.08f)).padding(12.dp))
@@ -315,15 +386,144 @@ private fun Conversation(vm: AppModel) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun UserBubble(text: String) {
+private fun UserBubble(vm: AppModel, m: Msg.User, onView: (Attachment) -> Unit) {
     val p = LocalPalette.current
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-        Text(
-            text, color = p.text, fontSize = 15.sp, lineHeight = 22.sp,
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (m.files.isNotEmpty()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.widthIn(max = 320.dp)) {
+                for (f in m.files) if (f.isImage) Thumb(vm, f, 96, onClick = { onView(f) }) else FileChip(f.name)
+            }
+        }
+        if (m.text.isNotBlank()) Text(
+            m.text, color = p.text, fontSize = 15.sp, lineHeight = 22.sp,
             modifier = Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(18.dp)).background(p.surface).padding(horizontal = 14.dp, vertical = 10.dp),
         )
     }
+}
+
+// ---------- Attachments ----------
+
+@Composable
+private fun Thumb(vm: AppModel, a: Attachment, sizeDp: Int, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    val bmp by produceState<android.graphics.Bitmap?>(null, a) { value = vm.thumbnail(a) }
+    Box(Modifier.size(sizeDp.dp).clip(RoundedCornerShape(12.dp)).background(p.surface2).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center) {
+        val b = bmp
+        if (b != null) Image(b.asImageBitmap(), a.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        else Icon(Icons.Default.Image, a.name, tint = p.muted, modifier = Modifier.size(24.dp))
+    }
+}
+
+@Composable
+private fun FileChip(name: String, onRemove: (() -> Unit)? = null) {
+    val p = LocalPalette.current
+    Row(
+        Modifier.clip(RoundedCornerShape(12.dp)).background(p.surface2).padding(start = 10.dp, end = if (onRemove != null) 4.dp else 10.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Default.Description, null, tint = p.muted, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.size(6.dp))
+        Text(name, color = p.text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp))
+        if (onRemove != null) Box(Modifier.padding(start = 4.dp).size(22.dp).clip(CircleShape).clickable(onClick = onRemove), contentAlignment = Alignment.Center) {
+            Icon(Icons.Default.Close, "Remove", tint = p.muted, modifier = Modifier.size(14.dp))
+        }
+    }
+}
+
+/** Files picked for the next message, above the composer. */
+@Composable
+private fun PendingRow(vm: AppModel, onView: (Attachment) -> Unit) {
+    val p = LocalPalette.current
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        for (f in vm.pending.toList()) {
+            if (f.att.isImage) Box {
+                Thumb(vm, f.att, 64, onClick = { onView(f.att) })
+                Box(Modifier.align(Alignment.TopEnd).padding(3.dp).size(20.dp).clip(CircleShape).background(p.text.copy(alpha = 0.7f))
+                    .clickable(enabled = !vm.busy) { vm.unattach(f) }, contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Close, "Remove", tint = p.bg, modifier = Modifier.size(13.dp))
+                }
+            } else FileChip(f.att.name) { if (!vm.busy) vm.unattach(f) }
+        }
+    }
+}
+
+@Composable
+private fun ImageViewer(vm: AppModel, a: Attachment, onClose: () -> Unit) {
+    val bmp by produceState<android.graphics.Bitmap?>(null, a) { value = vm.fullImage(a) }
+    Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
+            val b = bmp
+            if (b != null) Image(b.asImageBitmap(), a.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            else CircularProgressIndicator(color = androidx.compose.ui.graphics.Color.White)
+            Text(a.name, color = androidx.compose.ui.graphics.Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp))
+        }
+    }
+}
+
+// ---------- Notification settings ----------
+
+@SuppressLint("BatteryLife")
+@Composable
+private fun NotifyDialog(vm: AppModel, onDismiss: () -> Unit) {
+    val p = LocalPalette.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var tick by remember { mutableStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { tick++ }
+    var enabled by remember { mutableStateOf(Notifier.enabled(ctx)) }
+    var app by remember { mutableStateOf(Notifier.appChats(ctx)) }
+    var others by remember { mutableStateOf(Notifier.otherSessions(ctx)) }
+    var result by remember { mutableStateOf<String?>(null) }
+    val canNotify = remember(tick) { Notifier.canNotify(ctx) }
+    val unrestricted = remember(tick) { Notifier.unrestricted(ctx) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { tick++; Notifier.sync(ctx) }
+    val sw = SwitchDefaults.colors(checkedTrackColor = p.accent, checkedThumbColor = p.onAccent)
+    @Composable fun row(title: String, sub: String, on: Boolean, enabledRow: Boolean = true, set: (Boolean) -> Unit) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().alpha(if (enabledRow) 1f else 0.5f)) {
+            Column(Modifier.weight(1f)) {
+                Text(title, color = p.text, fontSize = 15.sp)
+                Text(sub, color = p.muted, fontSize = 12.sp)
+            }
+            Switch(on, set, enabled = enabledRow, colors = sw)
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.bg,
+        title = { Text("Notifications") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                row("Notify me", "When Claude is done, or asks you something", enabled) { enabled = it; Notifier.set(ctx, "enabled", it) }
+                row("Chats from this phone", "Replies to what you sent here, also with the app closed", app, enabled) { app = it; Notifier.set(ctx, "app", it) }
+                row("Desktop and terminal", "Sessions in the Claude desktop app or a terminal on the server", others, enabled) { others = it; Notifier.set(ctx, "others", it) }
+                if (enabled && !canNotify) Column {
+                    Text("Notifications are blocked for Anywhere.", color = p.danger, fontSize = 13.sp)
+                    TextButton({
+                        if (Build.VERSION.SDK_INT >= 33) ask.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        else ctx.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName))
+                    }) { Text("Allow notifications", color = p.accent) }
+                }
+                if (enabled && !unrestricted) Column {
+                    Text("Android may pause Anywhere in the background, and notifications would come late.", color = p.muted, fontSize = 13.sp)
+                    TextButton({
+                        val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + ctx.packageName))
+                        runCatching { ctx.startActivity(i) }.onFailure { ctx.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                    }) { Text("Allow background use", color = p.accent) }
+                }
+                if (enabled) Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton({ scope.launch { result = "Sending…"; result = vm.testNotification() } }) { Text("Send a test", color = p.accent) }
+                    result?.let { Text(it, color = p.muted, fontSize = 12.sp) }
+                }
+            }
+        },
+        confirmButton = { TextButton(onDismiss) { Text("Done", color = p.accent) } },
+    )
 }
 
 @Composable
@@ -402,14 +602,28 @@ private fun Thinking() {
 // ---------- Composer ----------
 
 @Composable
-private fun Composer(text: String, onText: (String) -> Unit, busy: Boolean, placeholder: String, onStop: () -> Unit, onSend: (String) -> Boolean) {
+private fun Composer(
+    text: String, onText: (String) -> Unit, busy: Boolean, hasFiles: Boolean, onPhotos: () -> Unit, onCamera: () -> Unit, onFiles: () -> Unit,
+    placeholder: String, onStop: () -> Unit, onSend: (String) -> Boolean,
+) {
     val p = LocalPalette.current
+    var menu by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp).navigationBarsPadding()
             .clip(RoundedCornerShape(24.dp)).background(p.surface).border(1.dp, p.line, RoundedCornerShape(24.dp))
             .padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
+        Box(Modifier.padding(bottom = 6.dp)) {
+            IconButton({ menu = true }, enabled = !busy, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Default.Add, "Attach", tint = if (busy) p.line else p.muted)
+            }
+            DropdownMenu(menu, { menu = false }, containerColor = p.bg) {
+                DropdownMenuItem({ Text("Photos") }, { menu = false; onPhotos() }, leadingIcon = { Icon(Icons.Default.PhotoLibrary, null, tint = p.muted) })
+                DropdownMenuItem({ Text("Camera") }, { menu = false; onCamera() }, leadingIcon = { Icon(Icons.Default.PhotoCamera, null, tint = p.muted) })
+                DropdownMenuItem({ Text("Files") }, { menu = false; onFiles() }, leadingIcon = { Icon(Icons.Default.AttachFile, null, tint = p.muted) })
+            }
+        }
         TextField(
             value = text, onValueChange = onText,
             placeholder = { Text(placeholder, color = p.muted) },
@@ -421,7 +635,7 @@ private fun Composer(text: String, onText: (String) -> Unit, busy: Boolean, plac
                 focusedTextColor = p.text, unfocusedTextColor = p.text,
             ),
         )
-        val canSend = text.isNotBlank() && !busy
+        val canSend = (text.isNotBlank() || hasFiles) && !busy
         Box(
             Modifier.padding(bottom = 6.dp).size(36.dp).clip(CircleShape)
                 .background(if (busy || canSend) p.accent else p.line)
@@ -476,7 +690,7 @@ private fun FolderDialog(recent: List<String>, current: String?, onDismiss: () -
 // ---------- Drawer ----------
 
 @Composable
-private fun Drawer(vm: AppModel, onPick: (Session) -> Unit, onNew: () -> Unit) {
+private fun Drawer(vm: AppModel, onPick: (Session) -> Unit, onNew: () -> Unit, onNotifications: () -> Unit) {
     val p = LocalPalette.current
     val context = LocalContext.current
     var confirmSignOut by remember { mutableStateOf(false) }
@@ -522,6 +736,12 @@ private fun Drawer(vm: AppModel, onPick: (Session) -> Unit, onNew: () -> Unit) {
                 }
             }
             HorizontalDivider(color = p.line)
+            Row(Modifier.fillMaxWidth().clickable(onClick = onNotifications).padding(horizontal = 8.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Notifications, null, tint = p.muted, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(8.dp))
+                Text("Notifications", color = p.muted, fontSize = 14.sp)
+            }
             Text("Sign out", color = p.muted, fontSize = 14.sp,
                 modifier = Modifier.fillMaxWidth().clickable { confirmSignOut = true }.padding(horizontal = 8.dp, vertical = 14.dp))
             Text("Anywhere ${BuildConfig.VERSION_NAME}", color = p.muted, fontSize = 11.sp,

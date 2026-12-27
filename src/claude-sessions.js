@@ -53,6 +53,7 @@ def prompt_text(o):
         c = " ".join(p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text")
     if not isinstance(c, str):
         return None
+    c = re.sub(r"\[Attached file: /[^\]\n]*\]", "", c)   # files sent from the app: not part of the title
     c = " ".join(c.split())
     if not c or c.startswith("<") or c.startswith("Caveat:"):
         return None
@@ -94,7 +95,7 @@ for mtime, size, path in files:
         "id": sid,
         "cwd": cwd,
         "title": (title or ai_title or summary or first or last or "(untitled)")[:200],
-        "lastPrompt": (" ".join(last.split())[:200] if last else None),
+        "lastPrompt": (" ".join(re.sub(r"\[Attached file: /[^\]\n]*\]", "", last).split())[:200] or None if last else None),
         "entrypoint": entry,
         "modified": int(mtime * 1000),
         "size": size,

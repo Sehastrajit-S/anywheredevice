@@ -5,6 +5,8 @@ import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chatCommand, streamEvents, toMessages, toolSummary } from '../src/chat.js';
+import { asksQuestion, hookToEvent, poll, publish } from '../src/notify.js';
+import { isUploadPath, splitAttachments, storeCommand, safeName, withAttachments, startUpload, writeChunk, takeUploads } from '../src/uploads.js';
 import { createAuth } from '../src/auth.js';
 
 const ID = '11111111-1111-4111-8111-111111111111';
@@ -73,4 +75,62 @@ test('bearer token: accepted for the app, and only without a browser Origin', as
   assert.equal(auth.originAllowed(req({ authorization: 'Bearer wrong' })), false);
   assert.equal(auth.originAllowed(req({})), false);
   assert.equal(auth.originAllowed(req({ authorization: `Bearer ${token}`, origin: 'https://evil.example' })), false);
+});
+
+test('attachments: names, chunks, prompt lines and back', () => {
+  assert.equal(safeName('../../etc/pass wd'), 'pass wd');
+  assert.equal(safeName("a'$(x)`.png"), 'a__(x)_.png');
+  assert.equal(safeName('...'), 'file');
+  assert.equal(safeName('x'.repeat(300) + '.jpeg').length, 100);
+  const a = '/home/u/.cache/anywhere/uploads/' + ID + '/a.png';
+  const p = withAttachments('what is this?', [a, '/home/u/b.pdf']);
+  assert.equal(p, `what is this?\n\n[Attached file: ${a}]\n[Attached file: /home/u/b.pdf]`);
+  assert.deepEqual(splitAttachments(p), { text: 'what is this?', attachments: [{ name: 'a.png', path: a }, { name: 'b.pdf', path: '/home/u/b.pdf' }] });
+  assert.deepEqual(splitAttachments('plain'), { text: 'plain', attachments: [] });
+  assert.equal(withAttachments('', ['/a']), 'Have a look at the attached file.\n\n[Attached file: /a]');
+  assert.equal(toMessages([{ role: 'user', content: p }])[0].attachments.length, 2);
+  assert.equal(toMessages([{ role: 'user', content: 'hi' }])[0].attachments, undefined);
+  assert.match(storeCommand(ID, "x'y.png"), /cat > "\$HOME\/\.cache\/anywhere\/uploads\/1111[^ ]*\/"'x_y\.png'/);
+  assert.throws(() => storeCommand('nope', 'a'), /Invalid upload id/);
+  assert.ok(isUploadPath(`/home/u/.cache/anywhere/uploads/${ID}/a b.png`));
+  assert.ok(!isUploadPath(`/home/u/.cache/anywhere/uploads/${ID}/../../.ssh/id_ed25519`));
+  assert.ok(!isUploadPath('/etc/passwd'));
+  assert.match(chatCommand({ cwd: '/w', withFiles: true }), /--add-dir "\$HOME\/\.cache\/anywhere\/uploads"/);
+  assert.doesNotMatch(chatCommand({ cwd: '/w' }), /--add-dir/);
+
+  const up = startUpload({ name: 'n.txt', size: 6 });
+  assert.equal(writeChunk(up.id, 0, Buffer.from('abc')).received, 3);
+  assert.equal(writeChunk(up.id, 0, Buffer.from('abc')).received, 3);       // a retried chunk
+  assert.throws(() => writeChunk(up.id, 5, Buffer.from('x')), /out of order/);
+  assert.throws(() => takeUploads([up.id]), /didn't finish/);
+  assert.equal(writeChunk(up.id, 3, Buffer.from('def')).complete, true);
+  assert.equal(takeUploads([up.id])[0].name, 'n.txt');
+  assert.throws(() => takeUploads(['x']), /missing/);
+  assert.throws(() => startUpload({ name: 'big', size: 26 * 1024 * 1024 }), /25 MB/);
+});
+
+test('notifications: questions, hooks and the long poll', async () => {
+  assert.ok(asksQuestion('Done.\n\nShall I push it?'));
+  assert.ok(asksQuestion('Which one do you want? **'));
+  assert.ok(!asksQuestion('Pushed. Is it ok? Yes, it is.'));
+  const stop = { hook_event_name: 'Stop', session_id: ID, cwd: '/w', last_assistant_message: 'Want me to deploy?' };
+  assert.equal(hookToEvent(stop, 'claude-desktop').kind, 'input');
+  assert.equal(hookToEvent(stop, 'cli').source, 'cli');
+  assert.equal(hookToEvent(stop, 'sdk-cli'), null);
+  assert.equal(hookToEvent({ ...stop, stop_hook_active: true }, 'cli'), null);
+  assert.equal(hookToEvent({ ...stop, session_id: 'x' }, 'cli'), null);
+  const perm = { hook_event_name: 'Notification', session_id: ID, message: 'Claude needs your permission to use Bash', notification_type: 'permission_prompt' };
+  assert.deepEqual([hookToEvent(perm, 'cli').kind, hookToEvent(perm, 'cli').text], ['input', 'Claude needs your permission to use Bash']);
+  assert.equal(hookToEvent({ ...perm, notification_type: 'idle_prompt' }, 'cli'), null);
+
+  assert.deepEqual((await poll(-1, 0)).events, []);
+  const { last } = await poll(-1, 0);
+  const later = poll(last, 5000);
+  const e = publish({ kind: 'done', title: 't', text: 'x'.repeat(1000) });
+  const got = await later;
+  assert.deepEqual(got.events.map(x => x.id), [e.id]);
+  assert.ok(e.text.length <= 400);
+  const t0 = Date.now();
+  assert.deepEqual((await poll(e.id, 200)).events, []);
+  assert.ok(Date.now() - t0 >= 150);
 });
