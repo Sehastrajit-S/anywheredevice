@@ -222,6 +222,7 @@ private fun Main(vm: AppModel) {
     LaunchedEffect(vm.chat?.id) { Notifier.visibleChat = vm.chat?.id }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        vm.checkUpdate()
         vm.refreshSessions()
         if (!vm.busy) vm.reload()
     }
@@ -337,6 +338,14 @@ private fun Home(vm: AppModel) {
             color = p.muted, fontSize = 14.sp,
         )
         vm.sessionsError?.let { Spacer(Modifier.size(12.dp)); Text(it, color = p.danger, fontSize = 14.sp) }
+        vm.release?.takeIf { it.newer }?.let { r ->
+            val ctx = LocalContext.current
+            Spacer(Modifier.size(16.dp))
+            Text("Update available: ${r.name}. Tap to install.", color = p.accent, fontSize = 14.sp,
+                modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(r.url)))
+                }.padding(10.dp))
+        }
     }
 }
 
