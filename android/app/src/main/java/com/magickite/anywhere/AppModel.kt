@@ -76,7 +76,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     init {
         if (signedIn) refreshSessions()
-        viewModelScope.launch { release = latestRelease() }
+        checkUpdate()
+    }
+
+    /** Looks for a newer published build: at start, and each time the app comes back to the front. */
+    fun checkUpdate() {
+        viewModelScope.launch { latestRelease()?.let { release = it } }
     }
 
     /** Checks the server and token, picks the device whose sessions are shown, and saves it all. */
